@@ -28,17 +28,21 @@ type Session struct {
 	keepAlive       uint8
 	pccType         pcep.PccType
 	pccCapabilities []pcep.CapabilityInterface
+	mcastState      *McastStateManager  // Multicast state manager
+	mcastPath       *McastPathComputer  // Multicast path computer
 }
 
-func NewSession(sessionID uint8, peerAddr netip.Addr, tcpConn *net.TCPConn, logger *zap.Logger) *Session {
+func NewSession(sessionID uint8, peerAddr netip.Addr, tcpConn *net.TCPConn, topology *TopologyGraph, logger *zap.Logger) *Session {
 	return &Session{
-		sessionID: sessionID,
-		isSynced:  false,
-		srpIDHead: uint32(1),
-		logger:    logger.With(zap.String("server", "pcep"), zap.String("session", peerAddr.String())),
-		pccType:   pcep.RFC_COMPLIANT,
-		peerAddr:  peerAddr,
-		tcpConn:   tcpConn,
+		sessionID:  sessionID,
+		mcastState: NewMcastStateManager(logger),
+		mcastPath:  NewMcastPathComputer(topology, logger),
+		isSynced:   false,
+		srpIDHead:  uint32(1),
+		logger:     logger.With(zap.String("server", "pcep"), zap.String("session", peerAddr.String())),
+		pccType:    pcep.RFC_COMPLIANT,
+		peerAddr:   peerAddr,
+		tcpConn:    tcpConn,
 	}
 }
 
@@ -206,6 +210,24 @@ func (ss *Session) ReceivePcepMessage() error {
 				zap.Uint8("error-Type", pcerrMessage.PcepErrorObject.ErrorType),
 				zap.Uint8("error-value", pcerrMessage.PcepErrorObject.ErrorValue),
 				zap.String("detail", "See https://www.iana.org/assignments/pcep/pcep.xhtml#pcep-error-object"))
+		case pcep.MT_MCAST_JOIN:
+			err = ss.handleMcastJoin(commonHeader.MessageLength)
+			if err != nil {
+				ss.logger.Error("Failed to handle MCAST_JOIN", zap.Error(err))
+				return err
+			}
+		case pcep.MT_MCAST_LEAVE:
+			err = ss.handleMcastLeave(commonHeader.MessageLength)
+			if err != nil {
+				ss.logger.Error("Failed to handle MCAST_LEAVE", zap.Error(err))
+				return err
+			}
+		case pcep.MT_MCAST_REPORT:
+			err = ss.handleMcastReport(commonHeader.MessageLength)
+			if err != nil {
+				ss.logger.Error("Failed to handle MCAST_REPORT", zap.Error(err))
+				return err
+			}
 		case pcep.MT_CLOSE:
 			byteCloseMessageBody := make([]uint8, commonHeader.MessageLength-pcep.COMMON_HEADER_LENGTH)
 			if _, err := ss.tcpConn.Read(byteCloseMessageBody); err != nil {
@@ -447,4 +469,235 @@ func (ss *Session) SearchPlspID(color uint32, endpoint netip.Addr) (uint32, bool
 		}
 	}
 	return 0, false
+}
+
+// ========================================================================
+// Multicast Extension Handlers for SRv6 End.Replicate
+// ========================================================================
+
+// handleMcastJoin processes MCAST_JOIN message from PCC
+func (ss *Session) handleMcastJoin(messageLength uint16) error {
+	byteMcastJoinBody := make([]uint8, messageLength-pcep.COMMON_HEADER_LENGTH)
+	if _, err := ss.tcpConn.Read(byteMcastJoinBody); err != nil {
+		return fmt.Errorf("failed to read MCAST_JOIN body: %w", err)
+	}
+
+	joinMsg := &pcep.McastJoinMessage{}
+	if err := joinMsg.DecodeFromBytes(byteMcastJoinBody); err != nil {
+		return fmt.Errorf("failed to decode MCAST_JOIN: %w", err)
+	}
+
+	ss.logger.Info("Received MCAST_JOIN",
+		zap.Uint16("groupID", joinMsg.MGROUPObject.GroupID),
+		zap.String("groupAddr", joinMsg.MGROUPObject.GroupAddr.String()),
+		zap.String("clientAddr", joinMsg.MCLIENTObject.ClientAddr.String()),
+		zap.Uint8("priority", joinMsg.MCLIENTObject.Priority),
+		zap.Uint8("qosClass", joinMsg.MCLIENTObject.QoSClass),
+	)
+
+	// Add client to multicast state
+	client := &McastClient{
+		ClientAddr:    joinMsg.MCLIENTObject.ClientAddr,
+		Priority:      joinMsg.MCLIENTObject.Priority,
+		QoSClass:      joinMsg.MCLIENTObject.QoSClass,
+		BandwidthKbps: joinMsg.MCLIENTObject.BandwidthKbps,
+		LatencyMs:     joinMsg.MCLIENTObject.LatencyMs,
+		Reliability:   joinMsg.MCLIENTObject.Reliability,
+		JoinTime:      time.Now(),
+	}
+
+	ss.mcastState.AddClient(
+		joinMsg.MGROUPObject.GroupID,
+		joinMsg.MGROUPObject.GroupAddr,
+		client,
+	)
+
+	// Compute multicast paths using Steiner Tree algorithm
+	group, exists := ss.mcastState.GetGroup(joinMsg.MGROUPObject.GroupID)
+	if !exists || group == nil {
+		ss.logger.Error("Failed to get group after adding client",
+			zap.Uint16("groupID", joinMsg.MGROUPObject.GroupID))
+		return nil
+	}
+
+	// Get all client addresses
+	clientAddrs := make([]netip.Addr, 0, len(group.Clients))
+	qosRequirements := make(map[string]interface{})
+	
+	for _, c := range group.Clients {
+		clientAddrs = append(clientAddrs, c.ClientAddr)
+		
+		// Use highest QoS requirements among all clients
+		if c.BandwidthKbps > 0 {
+			if bw, ok := qosRequirements["bandwidth_kbps"].(uint16); !ok || c.BandwidthKbps > bw {
+				qosRequirements["bandwidth_kbps"] = c.BandwidthKbps
+			}
+		}
+		if c.LatencyMs > 0 {
+			if lat, ok := qosRequirements["latency_ms"].(uint32); !ok || c.LatencyMs < lat {
+				qosRequirements["latency_ms"] = c.LatencyMs
+			}
+		}
+		if c.Reliability > 0 {
+			if rel, ok := qosRequirements["reliability"].(uint8); !ok || c.Reliability > rel {
+				qosRequirements["reliability"] = c.Reliability
+			}
+		}
+	}
+
+	// Compute paths (use source from group or session peer address)
+	sourceAddr := group.SourceAddr
+	if !sourceAddr.IsValid() {
+		sourceAddr = ss.peerAddr // Fallback to session peer address
+	}
+
+	rpaths, err := ss.mcastPath.ComputePaths(sourceAddr, clientAddrs, qosRequirements)
+	if err != nil {
+		ss.logger.Error("Failed to compute multicast paths",
+			zap.Error(err))
+		return nil
+	}
+
+	// Send MCAST_UPDATE to PCC
+	return ss.sendMcastUpdate(joinMsg.MGROUPObject, rpaths)
+}
+
+// handleMcastLeave processes MCAST_LEAVE message from PCC
+func (ss *Session) handleMcastLeave(messageLength uint16) error {
+	byteMcastLeaveBody := make([]uint8, messageLength-pcep.COMMON_HEADER_LENGTH)
+	if _, err := ss.tcpConn.Read(byteMcastLeaveBody); err != nil {
+		return fmt.Errorf("failed to read MCAST_LEAVE body: %w", err)
+	}
+
+	leaveMsg := &pcep.McastLeaveMessage{}
+	if err := leaveMsg.DecodeFromBytes(byteMcastLeaveBody); err != nil {
+		return fmt.Errorf("failed to decode MCAST_LEAVE: %w", err)
+	}
+
+	ss.logger.Info("Received MCAST_LEAVE",
+		zap.Uint16("groupID", leaveMsg.MGROUPObject.GroupID),
+		zap.String("groupAddr", leaveMsg.MGROUPObject.GroupAddr.String()),
+		zap.String("clientAddr", leaveMsg.MCLIENTObject.ClientAddr.String()),
+	)
+
+	// Remove client from multicast state
+	removed := ss.mcastState.RemoveClient(
+		leaveMsg.MGROUPObject.GroupID,
+		leaveMsg.MCLIENTObject.ClientAddr,
+	)
+
+	if !removed {
+		ss.logger.Warn("Client not found in multicast group",
+			zap.Uint16("groupID", leaveMsg.MGROUPObject.GroupID),
+			zap.String("clientAddr", leaveMsg.MCLIENTObject.ClientAddr.String()),
+		)
+		return nil
+	}
+
+	// Get updated group state
+	group, exists := ss.mcastState.GetGroup(leaveMsg.MGROUPObject.GroupID)
+	if !exists || group == nil {
+		ss.logger.Info("Group removed (no remaining clients)",
+			zap.Uint16("groupID", leaveMsg.MGROUPObject.GroupID))
+		// Send empty MCAST_UPDATE to clear paths
+		return ss.sendMcastUpdate(leaveMsg.MGROUPObject, []*pcep.SRv6RPATHObject{})
+	}
+
+	// Recompute multicast paths for remaining clients
+	clientAddrs := make([]netip.Addr, 0, len(group.Clients))
+	qosRequirements := make(map[string]interface{})
+	
+	for _, c := range group.Clients {
+		clientAddrs = append(clientAddrs, c.ClientAddr)
+		
+		// Use highest QoS requirements among all clients
+		if c.BandwidthKbps > 0 {
+			if bw, ok := qosRequirements["bandwidth_kbps"].(uint16); !ok || c.BandwidthKbps > bw {
+				qosRequirements["bandwidth_kbps"] = c.BandwidthKbps
+			}
+		}
+		if c.LatencyMs > 0 {
+			if lat, ok := qosRequirements["latency_ms"].(uint32); !ok || c.LatencyMs < lat {
+				qosRequirements["latency_ms"] = c.LatencyMs
+			}
+		}
+		if c.Reliability > 0 {
+			if rel, ok := qosRequirements["reliability"].(uint8); !ok || c.Reliability > rel {
+				qosRequirements["reliability"] = c.Reliability
+			}
+		}
+	}
+
+	// Compute updated paths
+	sourceAddr := group.SourceAddr
+	if !sourceAddr.IsValid() {
+		sourceAddr = ss.peerAddr
+	}
+
+	rpaths, err := ss.mcastPath.ComputePaths(sourceAddr, clientAddrs, qosRequirements)
+	if err != nil {
+		ss.logger.Error("Failed to compute multicast paths after leave",
+			zap.Error(err))
+		return nil
+	}
+
+	ss.logger.Debug("Recomputed paths after MCAST_LEAVE",
+		zap.Int("remainingClients", len(clientAddrs)),
+		zap.Int("paths", len(rpaths)))
+
+	// Send updated MCAST_UPDATE to PCC
+	return ss.sendMcastUpdate(leaveMsg.MGROUPObject, rpaths)
+}
+
+// handleMcastReport processes MCAST_REPORT message from PCC
+func (ss *Session) handleMcastReport(messageLength uint16) error {
+	byteMcastReportBody := make([]uint8, messageLength-pcep.COMMON_HEADER_LENGTH)
+	if _, err := ss.tcpConn.Read(byteMcastReportBody); err != nil {
+		return fmt.Errorf("failed to read MCAST_REPORT body: %w", err)
+	}
+
+	reportMsg := &pcep.McastReportMessage{}
+	if err := reportMsg.DecodeFromBytes(byteMcastReportBody); err != nil {
+		return fmt.Errorf("failed to decode MCAST_REPORT: %w", err)
+	}
+
+	ss.logger.Info("Received MCAST_REPORT",
+		zap.Uint16("groupID", reportMsg.MGROUPObject.GroupID),
+		zap.String("groupAddr", reportMsg.MGROUPObject.GroupAddr.String()),
+	)
+
+	if reportMsg.MCLIENTObject != nil {
+		ss.logger.Debug("MCAST_REPORT includes client info",
+			zap.String("clientAddr", reportMsg.MCLIENTObject.ClientAddr.String()),
+		)
+	}
+
+	return nil
+}
+
+// sendMcastUpdate sends MCAST_UPDATE message to PCC (internal helper)
+func (ss *Session) sendMcastUpdate(mgroupObj *pcep.MGROUPObject, rpaths []*pcep.SRv6RPATHObject) error {
+	return ss.SendMcastUpdate(mgroupObj.GroupID, mgroupObj.GroupAddr, rpaths)
+}
+
+// SendMcastUpdate sends MCAST_UPDATE message to PCC
+func (ss *Session) SendMcastUpdate(groupID uint16, groupAddr netip.Addr, rpaths []*pcep.SRv6RPATHObject) error {
+	updateMsg := pcep.NewMcastUpdateMessage(groupID, groupAddr, rpaths)
+	
+	byteMsg, err := updateMsg.Serialize()
+	if err != nil {
+		return fmt.Errorf("failed to serialize MCAST_UPDATE: %w", err)
+	}
+
+	if _, err := ss.tcpConn.Write(byteMsg); err != nil {
+		return fmt.Errorf("failed to send MCAST_UPDATE: %w", err)
+	}
+
+	ss.logger.Info("Sent MCAST_UPDATE",
+		zap.Uint16("groupID", groupID),
+		zap.String("groupAddr", groupAddr.String()),
+		zap.Int("numPaths", len(rpaths)),
+	)
+
+	return nil
 }

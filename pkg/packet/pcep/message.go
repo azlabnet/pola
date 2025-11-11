@@ -31,6 +31,11 @@ const ( // PCEP Message-Type (1byte)
 	MT_UPDATE       uint8 = 0x0b // RFC8281
 	MT_LSPINITREQ   uint8 = 0x0c // RFC8281
 	MT_STARTTLS     uint8 = 0x0d // RFC8253
+	// Multicast Extension for SRv6 End.Replicate
+	MT_MCAST_JOIN   uint8 = 0x14 // Multicast Join Request
+	MT_MCAST_LEAVE  uint8 = 0x15 // Multicast Leave Request
+	MT_MCAST_UPDATE uint8 = 0x16 // Multicast Path Update
+	MT_MCAST_REPORT uint8 = 0x17 // Multicast State Report
 )
 
 // Common header of PCEP Message
@@ -522,4 +527,325 @@ func NewPCUpdMessage(srpID uint32, lspName string, plspID uint32, segmentList []
 		return nil, err
 	}
 	return m, nil
+}
+
+// ========================================================================
+// Multicast Extension Messages for SRv6 End.Replicate
+// ========================================================================
+
+// MCAST_JOIN Message
+type McastJoinMessage struct {
+	MGROUPObject  *MGROUPObject
+	MCLIENTObject *MCLIENTObject
+}
+
+func (m *McastJoinMessage) DecodeFromBytes(messageBody []uint8) error {
+	offset := 0
+	
+	// Parse MGROUP Object
+	if len(messageBody) < offset+int(COMMON_OBJECT_HEADER_LENGTH) {
+		return errors.New("message too short for MGROUP object header")
+	}
+	
+	var mgroupHeader CommonObjectHeader
+	if err := mgroupHeader.DecodeFromBytes(messageBody[offset:]); err != nil {
+		return err
+	}
+	
+	if mgroupHeader.ObjectClass != OC_MGROUP {
+		return fmt.Errorf("expected MGROUP object, got class %d", mgroupHeader.ObjectClass)
+	}
+	
+	m.MGROUPObject = &MGROUPObject{CommonObjectHeader: mgroupHeader}
+	if err := m.MGROUPObject.DecodeFromBytes(mgroupHeader.ObjectType,
+		messageBody[offset+int(COMMON_OBJECT_HEADER_LENGTH):offset+int(mgroupHeader.ObjectLength)]); err != nil {
+		return err
+	}
+	offset += int(mgroupHeader.ObjectLength)
+	
+	// Parse MCLIENT Object
+	if len(messageBody) < offset+int(COMMON_OBJECT_HEADER_LENGTH) {
+		return errors.New("message too short for MCLIENT object header")
+	}
+	
+	var mclientHeader CommonObjectHeader
+	if err := mclientHeader.DecodeFromBytes(messageBody[offset:]); err != nil {
+		return err
+	}
+	
+	if mclientHeader.ObjectClass != OC_MCLIENT {
+		return fmt.Errorf("expected MCLIENT object, got class %d", mclientHeader.ObjectClass)
+	}
+	
+	m.MCLIENTObject = &MCLIENTObject{CommonObjectHeader: mclientHeader}
+	if err := m.MCLIENTObject.DecodeFromBytes(mclientHeader.ObjectType,
+		messageBody[offset+int(COMMON_OBJECT_HEADER_LENGTH):offset+int(mclientHeader.ObjectLength)]); err != nil {
+		return err
+	}
+	
+	return nil
+}
+
+func (m *McastJoinMessage) Serialize() ([]uint8, error) {
+	byteMgroup, err := m.MGROUPObject.Serialize()
+	if err != nil {
+		return nil, err
+	}
+	
+	byteMclient, err := m.MCLIENTObject.Serialize()
+	if err != nil {
+		return nil, err
+	}
+	
+	msgLen := COMMON_HEADER_LENGTH + uint16(len(byteMgroup)) + uint16(len(byteMclient))
+	header := NewCommonHeader(MT_MCAST_JOIN, msgLen)
+	byteHeader := header.Serialize()
+	
+	return AppendByteSlices(byteHeader, byteMgroup, byteMclient), nil
+}
+
+func NewMcastJoinMessage(groupID uint16, groupAddr netip.Addr, clientAddr netip.Addr) *McastJoinMessage {
+	return &McastJoinMessage{
+		MGROUPObject:  NewMGROUPObject(groupID, groupAddr),
+		MCLIENTObject: NewMCLIENTObject(clientAddr),
+	}
+}
+
+// MCAST_LEAVE Message
+type McastLeaveMessage struct {
+	MGROUPObject  *MGROUPObject
+	MCLIENTObject *MCLIENTObject
+}
+
+func (m *McastLeaveMessage) DecodeFromBytes(messageBody []uint8) error {
+	offset := 0
+	
+	// Parse MGROUP Object
+	var mgroupHeader CommonObjectHeader
+	if err := mgroupHeader.DecodeFromBytes(messageBody[offset:]); err != nil {
+		return err
+	}
+	
+	if mgroupHeader.ObjectClass != OC_MGROUP {
+		return fmt.Errorf("expected MGROUP object, got class %d", mgroupHeader.ObjectClass)
+	}
+	
+	m.MGROUPObject = &MGROUPObject{CommonObjectHeader: mgroupHeader}
+	if err := m.MGROUPObject.DecodeFromBytes(mgroupHeader.ObjectType,
+		messageBody[offset+int(COMMON_OBJECT_HEADER_LENGTH):offset+int(mgroupHeader.ObjectLength)]); err != nil {
+		return err
+	}
+	offset += int(mgroupHeader.ObjectLength)
+	
+	// Parse MCLIENT Object
+	var mclientHeader CommonObjectHeader
+	if err := mclientHeader.DecodeFromBytes(messageBody[offset:]); err != nil {
+		return err
+	}
+	
+	if mclientHeader.ObjectClass != OC_MCLIENT {
+		return fmt.Errorf("expected MCLIENT object, got class %d", mclientHeader.ObjectClass)
+	}
+	
+	m.MCLIENTObject = &MCLIENTObject{CommonObjectHeader: mclientHeader}
+	if err := m.MCLIENTObject.DecodeFromBytes(mclientHeader.ObjectType,
+		messageBody[offset+int(COMMON_OBJECT_HEADER_LENGTH):offset+int(mclientHeader.ObjectLength)]); err != nil {
+		return err
+	}
+	
+	return nil
+}
+
+func (m *McastLeaveMessage) Serialize() ([]uint8, error) {
+	byteMgroup, err := m.MGROUPObject.Serialize()
+	if err != nil {
+		return nil, err
+	}
+	
+	byteMclient, err := m.MCLIENTObject.Serialize()
+	if err != nil {
+		return nil, err
+	}
+	
+	msgLen := COMMON_HEADER_LENGTH + uint16(len(byteMgroup)) + uint16(len(byteMclient))
+	header := NewCommonHeader(MT_MCAST_LEAVE, msgLen)
+	byteHeader := header.Serialize()
+	
+	return AppendByteSlices(byteHeader, byteMgroup, byteMclient), nil
+}
+
+func NewMcastLeaveMessage(groupID uint16, groupAddr netip.Addr, clientAddr netip.Addr) *McastLeaveMessage {
+	return &McastLeaveMessage{
+		MGROUPObject:  NewMGROUPObject(groupID, groupAddr),
+		MCLIENTObject: NewMCLIENTObject(clientAddr),
+	}
+}
+
+// MCAST_UPDATE Message
+type McastUpdateMessage struct {
+	MGROUPObject     *MGROUPObject
+	SRv6RPATHObjects []*SRv6RPATHObject
+}
+
+func (m *McastUpdateMessage) DecodeFromBytes(messageBody []uint8) error {
+	offset := 0
+	
+	// Parse MGROUP Object
+	var mgroupHeader CommonObjectHeader
+	if err := mgroupHeader.DecodeFromBytes(messageBody[offset:]); err != nil {
+		return err
+	}
+	
+	if mgroupHeader.ObjectClass != OC_MGROUP {
+		return fmt.Errorf("expected MGROUP object, got class %d", mgroupHeader.ObjectClass)
+	}
+	
+	m.MGROUPObject = &MGROUPObject{CommonObjectHeader: mgroupHeader}
+	if err := m.MGROUPObject.DecodeFromBytes(mgroupHeader.ObjectType,
+		messageBody[offset+int(COMMON_OBJECT_HEADER_LENGTH):offset+int(mgroupHeader.ObjectLength)]); err != nil {
+		return err
+	}
+	offset += int(mgroupHeader.ObjectLength)
+	
+	// Parse SRv6_RPATH Objects
+	m.SRv6RPATHObjects = make([]*SRv6RPATHObject, 0)
+	
+	for offset < len(messageBody) {
+		if len(messageBody) < offset+int(COMMON_OBJECT_HEADER_LENGTH) {
+			break
+		}
+		
+		var rpathHeader CommonObjectHeader
+		if err := rpathHeader.DecodeFromBytes(messageBody[offset:]); err != nil {
+			return err
+		}
+		
+		if rpathHeader.ObjectClass != OC_SRV6_RPATH {
+			return fmt.Errorf("expected SRV6_RPATH object, got class %d", rpathHeader.ObjectClass)
+		}
+		
+		rpathObj := &SRv6RPATHObject{CommonObjectHeader: rpathHeader}
+		if err := rpathObj.DecodeFromBytes(rpathHeader.ObjectType,
+			messageBody[offset+int(COMMON_OBJECT_HEADER_LENGTH):offset+int(rpathHeader.ObjectLength)]); err != nil {
+			return err
+		}
+		m.SRv6RPATHObjects = append(m.SRv6RPATHObjects, rpathObj)
+		offset += int(rpathHeader.ObjectLength)
+	}
+	
+	return nil
+}
+
+func (m *McastUpdateMessage) Serialize() ([]uint8, error) {
+	byteMgroup, err := m.MGROUPObject.Serialize()
+	if err != nil {
+		return nil, err
+	}
+	
+	msgLen := COMMON_HEADER_LENGTH + uint16(len(byteMgroup))
+	byteObjects := [][]uint8{byteMgroup}
+	
+	for _, rpathObj := range m.SRv6RPATHObjects {
+		byteRpath, err := rpathObj.Serialize()
+		if err != nil {
+			return nil, err
+		}
+		msgLen += uint16(len(byteRpath))
+		byteObjects = append(byteObjects, byteRpath)
+	}
+	
+	header := NewCommonHeader(MT_MCAST_UPDATE, msgLen)
+	byteHeader := header.Serialize()
+	byteObjects = append([][]uint8{byteHeader}, byteObjects...)
+	
+	return AppendByteSlices(byteObjects...), nil
+}
+
+func NewMcastUpdateMessage(groupID uint16, groupAddr netip.Addr, rpaths []*SRv6RPATHObject) *McastUpdateMessage {
+	return &McastUpdateMessage{
+		MGROUPObject:     NewMGROUPObject(groupID, groupAddr),
+		SRv6RPATHObjects: rpaths,
+	}
+}
+
+// MCAST_REPORT Message
+type McastReportMessage struct {
+	MGROUPObject  *MGROUPObject
+	MCLIENTObject *MCLIENTObject
+}
+
+func (m *McastReportMessage) DecodeFromBytes(messageBody []uint8) error {
+	offset := 0
+	
+	// Parse MGROUP Object
+	var mgroupHeader CommonObjectHeader
+	if err := mgroupHeader.DecodeFromBytes(messageBody[offset:]); err != nil {
+		return err
+	}
+	
+	if mgroupHeader.ObjectClass != OC_MGROUP {
+		return fmt.Errorf("expected MGROUP object, got class %d", mgroupHeader.ObjectClass)
+	}
+	
+	m.MGROUPObject = &MGROUPObject{CommonObjectHeader: mgroupHeader}
+	if err := m.MGROUPObject.DecodeFromBytes(mgroupHeader.ObjectType,
+		messageBody[offset+int(COMMON_OBJECT_HEADER_LENGTH):offset+int(mgroupHeader.ObjectLength)]); err != nil {
+		return err
+	}
+	offset += int(mgroupHeader.ObjectLength)
+	
+	// Parse MCLIENT Object (optional)
+	if offset < len(messageBody) {
+		var mclientHeader CommonObjectHeader
+		if err := mclientHeader.DecodeFromBytes(messageBody[offset:]); err != nil {
+			return err
+		}
+		
+		if mclientHeader.ObjectClass == OC_MCLIENT {
+			m.MCLIENTObject = &MCLIENTObject{CommonObjectHeader: mclientHeader}
+			if err := m.MCLIENTObject.DecodeFromBytes(mclientHeader.ObjectType,
+				messageBody[offset+int(COMMON_OBJECT_HEADER_LENGTH):offset+int(mclientHeader.ObjectLength)]); err != nil {
+				return err
+			}
+		}
+	}
+	
+	return nil
+}
+
+func (m *McastReportMessage) Serialize() ([]uint8, error) {
+	byteMgroup, err := m.MGROUPObject.Serialize()
+	if err != nil {
+		return nil, err
+	}
+	
+	msgLen := COMMON_HEADER_LENGTH + uint16(len(byteMgroup))
+	byteObjects := [][]uint8{byteMgroup}
+	
+	if m.MCLIENTObject != nil {
+		byteMclient, err := m.MCLIENTObject.Serialize()
+		if err != nil {
+			return nil, err
+		}
+		msgLen += uint16(len(byteMclient))
+		byteObjects = append(byteObjects, byteMclient)
+	}
+	
+	header := NewCommonHeader(MT_MCAST_REPORT, msgLen)
+	byteHeader := header.Serialize()
+	byteObjects = append([][]uint8{byteHeader}, byteObjects...)
+	
+	return AppendByteSlices(byteObjects...), nil
+}
+
+func NewMcastReportMessage(groupID uint16, groupAddr netip.Addr, clientAddr *netip.Addr) *McastReportMessage {
+	msg := &McastReportMessage{
+		MGROUPObject: NewMGROUPObject(groupID, groupAddr),
+	}
+	
+	if clientAddr != nil {
+		msg.MCLIENTObject = NewMCLIENTObject(*clientAddr)
+	}
+	
+	return msg
 }
