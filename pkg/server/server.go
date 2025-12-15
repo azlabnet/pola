@@ -13,6 +13,7 @@ import (
 	"net/netip"
 	"strconv"
 
+	api "github.com/osrg/gobgp/v3/api"
 	"go.uber.org/zap"
 	grpc "google.golang.org/grpc"
 
@@ -20,19 +21,22 @@ import (
 )
 
 type Server struct {
-	sessionList []*Session
-	ted         *table.LsTed
-	topology    *TopologyGraph // Multicast topology graph
-	logger      *zap.Logger
+	sessionList  []*Session
+	ted          *table.LsTed
+	topology     *TopologyGraph // Multicast topology graph
+	logger       *zap.Logger
+	gobgpClient  api.GobgpApiClient // GoBGP client for BGP-LS injection
 }
 
 type PceOptions struct {
-	PcepAddr  string
-	PcepPort  string
-	GrpcAddr  string
-	GrpcPort  string
-	TedEnable bool
-	USidMode  bool
+	PcepAddr      string
+	PcepPort      string
+	GrpcAddr      string
+	GrpcPort      string
+	TedEnable     bool
+	USidMode      bool
+	GobgpAddr     string // GoBGP gRPC address for BGP-LS injection
+	GobgpPort     string // GoBGP gRPC port
 }
 
 func NewPce(o *PceOptions, logger *zap.Logger, tedElemsChan chan []table.TedElem) ServerError {
@@ -40,6 +44,26 @@ func NewPce(o *PceOptions, logger *zap.Logger, tedElemsChan chan []table.TedElem
 		logger:   logger,
 		topology: NewTopologyGraph(logger),
 	}
+	
+	// Initialize GoBGP client for BGP-LS injection if configured
+	if o.GobgpAddr != "" && o.GobgpPort != "" {
+		gobgpAddress := o.GobgpAddr + ":" + o.GobgpPort
+		conn, err := grpc.Dial(
+			gobgpAddress,
+			grpc.WithInsecure(),
+			grpc.WithBlock(),
+		)
+		if err != nil {
+			logger.Warn("Failed to connect to GoBGP for BGP-LS injection",
+				zap.Error(err),
+				zap.String("address", gobgpAddress))
+		} else {
+			s.gobgpClient = api.NewGobgpApiClient(conn)
+			logger.Info("Connected to GoBGP for BGP-LS injection",
+				zap.String("address", gobgpAddress))
+		}
+	}
+	
 	if o.TedEnable {
 		s.ted = &table.LsTed{
 			ID:    1,

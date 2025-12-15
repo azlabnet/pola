@@ -11,3 +11,7 @@ global:
   ted:
     enable: false
   usid-mode: false
+  gobgp:
+    grpc-client:
+      address: "127.0.0.1"  # GoBGP server address for BGP-LS injection
+      port: "50051"         # GoBGP gRPC port
