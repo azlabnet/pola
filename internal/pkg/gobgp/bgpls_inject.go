@@ -14,73 +14,237 @@ import (
 )
 
 // InjectNodeInfo injects a node into BGP-LS via GoBGP gRPC API
-// This is a simplified implementation using GoBGP's MRT injection capability
+// Constructs proper BGP-LS Node NLRI with node descriptors and attributes
 func InjectNodeInfo(client api.GobgpApiClient, routerID netip.Addr, asn uint32, srv6SID netip.Addr) error {
-	// For GoBGP v3, we use a simplified approach:
-	// Inject via AddPath with basic attributes
-	
-	// Note: Full BGP-LS NLRI construction requires detailed protobuf manipulation
-	// For now, we log the intention and rely on external BGP-LS sources
-	// A production implementation would construct proper BGP-LS NLRI here
-	
-	// Build a basic IPv6 unicast path as placeholder
-	// In production, this should be a proper BGP-LS NLRI
-	family := &api.Family{
-		Afi:  api.Family_AFI_IP6,
-		Safi: api.Family_SAFI_UNICAST,
+	// Build BGP-LS Node Descriptor
+	nodeDescriptor := &api.LsNodeDescriptor{
+		Asn:          asn,
+		BgpLsId:      0, // BGP-LS Identifier (can be 0 for PCEP-derived topology)
+		IgpRouterId:  routerID.String(),
+		BgpRouterId:  routerID.String(),
+		Pseudonode:   false,
 	}
-	
-	// Origin attribute
+
+	// Build BGP-LS Node NLRI
+	nodeNLRI := &api.LsNodeNLRI{
+		LocalNode: nodeDescriptor,
+	}
+
+	// Pack into Any
+	nodeNLRIAny, err := anypb.New(nodeNLRI)
+	if err != nil {
+		return fmt.Errorf("failed to pack LsNodeNLRI: %w", err)
+	}
+
+	// Build LsAddrPrefix (the actual NLRI for BGP-LS)
+	lsAddrPrefix := &api.LsAddrPrefix{
+		Type:       api.LsNLRIType_LS_NLRI_NODE,
+		Nlri:       nodeNLRIAny,
+		ProtocolId: api.LsProtocolID_LS_PROTOCOL_STATIC, // PCEP-derived = static
+		Identifier: 0, // Instance identifier
+	}
+
+	lsAddrPrefixAny, err := anypb.New(lsAddrPrefix)
+	if err != nil {
+		return fmt.Errorf("failed to pack LsAddrPrefix: %w", err)
+	}
+
+	// Build BGP-LS path attributes
+
+	// 1. Origin attribute (IGP)
 	originAttr := &api.OriginAttribute{
 		Origin: 0, // IGP
 	}
 	originAny, _ := anypb.New(originAttr)
-	
-	// Next hop
-	nextHopAttr := &api.NextHopAttribute{
-		NextHop: routerID.String(),
+
+	// 2. AS Path (empty for iBGP)
+	asPathAttr := &api.AsPathAttribute{
+		Segments: []*api.AsSegment{},
 	}
-	nextHopAny, _ := anypb.New(nextHopAttr)
-	
-	// IP address prefix (using SRv6 SID as the "prefix")
-	ipAddrPrefix := &api.IPAddressPrefix{
-		PrefixLen: 128,
-		Prefix:    srv6SID.String(),
+	asPathAny, _ := anypb.New(asPathAttr)
+
+	// 3. Local Pref (for iBGP)
+	localPrefAttr := &api.LocalPrefAttribute{
+		LocalPref: 100,
 	}
-	nlriAny, _ := anypb.New(ipAddrPrefix)
-	
+	localPrefAny, _ := anypb.New(localPrefAttr)
+
+	// 4. BGP-LS Attribute (Node attributes)
+	// Add node name attribute if available
+	lsAttribute := &api.LsAttribute{
+		Node: &api.LsAttributeNode{
+			Name: fmt.Sprintf("PCC-%s", routerID.String()),
+			LocalRouterId: routerID.String(),
+			// Add SRv6 capabilities if needed
+			// SrCapabilities: ...
+		},
+	}
+	lsAttributeAny, _ := anypb.New(lsAttribute)
+
+	// Build the complete path
+	family := &api.Family{
+		Afi:  api.Family_AFI_LS,
+		Safi: api.Family_SAFI_LS,
+	}
+
 	path := &api.Path{
-		Nlri:   nlriAny,
-		Pattrs: []*anypb.Any{originAny, nextHopAny},
+		Nlri:   lsAddrPrefixAny,
+		Pattrs: []*anypb.Any{originAny, asPathAny, localPrefAny, lsAttributeAny},
 		Family: family,
 	}
-	
-	_, err := client.AddPath(context.Background(), &api.AddPathRequest{
+
+	// Inject the path into GoBGP
+	_, err = client.AddPath(context.Background(), &api.AddPathRequest{
 		Path: path,
 	})
-	
+
 	if err != nil {
-		return fmt.Errorf("failed to add path (placeholder for BGP-LS node): %w", err)
+		return fmt.Errorf("failed to inject BGP-LS node (Router ID: %s, ASN: %d): %w", 
+			routerID.String(), asn, err)
 	}
-	
+
 	return nil
 }
 
 // DeleteNodeInfo removes a node from BGP-LS
 func DeleteNodeInfo(client api.GobgpApiClient, routerID netip.Addr, asn uint32) error {
-	// Placeholder implementation
-	// In production, construct proper BGP-LS withdraw
+	// Build the same NLRI for withdrawal
+	nodeDescriptor := &api.LsNodeDescriptor{
+		Asn:          asn,
+		BgpLsId:      0,
+		IgpRouterId:  routerID.String(),
+		BgpRouterId:  routerID.String(),
+		Pseudonode:   false,
+	}
+
+	nodeNLRI := &api.LsNodeNLRI{
+		LocalNode: nodeDescriptor,
+	}
+
+	nodeNLRIAny, err := anypb.New(nodeNLRI)
+	if err != nil {
+		return fmt.Errorf("failed to pack LsNodeNLRI for deletion: %w", err)
+	}
+
+	lsAddrPrefix := &api.LsAddrPrefix{
+		Type:       api.LsNLRIType_LS_NLRI_NODE,
+		Nlri:       nodeNLRIAny,
+		ProtocolId: api.LsProtocolID_LS_PROTOCOL_STATIC,
+		Identifier: 0,
+	}
+
+	lsAddrPrefixAny, err := anypb.New(lsAddrPrefix)
+	if err != nil {
+		return fmt.Errorf("failed to pack LsAddrPrefix for deletion: %w", err)
+	}
+
+	family := &api.Family{
+		Afi:  api.Family_AFI_LS,
+		Safi: api.Family_SAFI_LS,
+	}
+
+	path := &api.Path{
+		Nlri:   lsAddrPrefixAny,
+		Family: family,
+	}
+
+	_, err = client.DeletePath(context.Background(), &api.DeletePathRequest{
+		Path: path,
+	})
+
+	if err != nil {
+		return fmt.Errorf("failed to delete BGP-LS node (Router ID: %s): %w", 
+			routerID.String(), err)
+	}
+
 	return nil
 }
 
-// Note: Full BGP-LS support requires:
-// 1. Proper LsNLRI construction with node descriptors
-// 2. BGP-LS path attributes with node/link attributes  
-// 3. Proper protocol ID and instance ID
-//
-// This simplified version demonstrates the injection mechanism.
-// For production use, either:
-// - Use OSPF/ISIS as BGP-LS source (recommended for standard deployments)
-// - Implement full BGP-LS NLRI construction (complex)
-// - Use GoBGP's MRT import feature with pre-constructed BGP-LS updates
+// InjectLinkInfo injects a link into BGP-LS (for future use)
+func InjectLinkInfo(client api.GobgpApiClient, 
+	localRouterID, remoteRouterID netip.Addr, 
+	localASN, remoteASN uint32,
+	metric uint32) error {
+	
+	// Build local and remote node descriptors
+	localNode := &api.LsNodeDescriptor{
+		Asn:         localASN,
+		IgpRouterId: localRouterID.String(),
+		BgpRouterId: localRouterID.String(),
+	}
 
+	remoteNode := &api.LsNodeDescriptor{
+		Asn:         remoteASN,
+		IgpRouterId: remoteRouterID.String(),
+		BgpRouterId: remoteRouterID.String(),
+	}
+
+	// Build link descriptor
+	linkDescriptor := &api.LsLinkDescriptor{
+		InterfaceAddrIpv4: localRouterID.String(),
+		NeighborAddrIpv4:  remoteRouterID.String(),
+	}
+
+	// Build BGP-LS Link NLRI
+	linkNLRI := &api.LsLinkNLRI{
+		LocalNode:      localNode,
+		RemoteNode:     remoteNode,
+		LinkDescriptor: linkDescriptor,
+	}
+
+	linkNLRIAny, err := anypb.New(linkNLRI)
+	if err != nil {
+		return fmt.Errorf("failed to pack LsLinkNLRI: %w", err)
+	}
+
+	lsAddrPrefix := &api.LsAddrPrefix{
+		Type:       api.LsNLRIType_LS_NLRI_LINK,
+		Nlri:       linkNLRIAny,
+		ProtocolId: api.LsProtocolID_LS_PROTOCOL_STATIC,
+		Identifier: 0,
+	}
+
+	lsAddrPrefixAny, err := anypb.New(lsAddrPrefix)
+	if err != nil {
+		return fmt.Errorf("failed to pack LsAddrPrefix: %w", err)
+	}
+
+	// Build attributes
+	originAttr := &api.OriginAttribute{Origin: 0}
+	originAny, _ := anypb.New(originAttr)
+
+	asPathAttr := &api.AsPathAttribute{Segments: []*api.AsSegment{}}
+	asPathAny, _ := anypb.New(asPathAttr)
+
+	localPrefAttr := &api.LocalPrefAttribute{LocalPref: 100}
+	localPrefAny, _ := anypb.New(localPrefAttr)
+
+	// Link attributes (metric)
+	lsAttribute := &api.LsAttribute{
+		Link: &api.LsAttributeLink{
+			IgpMetric: metric,
+		},
+	}
+	lsAttributeAny, _ := anypb.New(lsAttribute)
+
+	family := &api.Family{
+		Afi:  api.Family_AFI_LS,
+		Safi: api.Family_SAFI_LS,
+	}
+
+	path := &api.Path{
+		Nlri:   lsAddrPrefixAny,
+		Pattrs: []*anypb.Any{originAny, asPathAny, localPrefAny, lsAttributeAny},
+		Family: family,
+	}
+
+	_, err = client.AddPath(context.Background(), &api.AddPathRequest{
+		Path: path,
+	})
+
+	if err != nil {
+		return fmt.Errorf("failed to inject BGP-LS link: %w", err)
+	}
+
+	return nil
+}
