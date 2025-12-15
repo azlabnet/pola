@@ -16,21 +16,12 @@ import (
 // InjectNodeInfo injects a node into BGP-LS via GoBGP gRPC API
 // Constructs proper BGP-LS Node NLRI with node descriptors and attributes
 func InjectNodeInfo(client api.GobgpApiClient, routerID netip.Addr, asn uint32, srv6SID netip.Addr) error {
-	// Convert router ID to bytes for IGP Router ID
-	// For IPv6, use the full 16-byte representation
-	// For IPv4, use 4-byte representation
-	var igpRouterIDBytes []byte
-	if routerID.Is4() {
-		igpRouterIDBytes = routerID.AsSlice()
-	} else {
-		igpRouterIDBytes = routerID.AsSlice()
-	}
-
 	// Build BGP-LS Node Descriptor
+	// IgpRouterId should be a string representation, not raw bytes
 	nodeDescriptor := &api.LsNodeDescriptor{
 		Asn:         asn,
 		BgpLsId:     0, // BGP-LS Identifier (can be 0 for PCEP-derived topology)
-		IgpRouterId: string(igpRouterIDBytes),
+		IgpRouterId: routerID.String(), // Use string representation for UTF-8 compatibility
 		BgpRouterId: routerID.String(),
 		Pseudonode:  false,
 	}
@@ -122,19 +113,11 @@ func InjectNodeInfo(client api.GobgpApiClient, routerID netip.Addr, asn uint32, 
 
 // DeleteNodeInfo removes a node from BGP-LS
 func DeleteNodeInfo(client api.GobgpApiClient, routerID netip.Addr, asn uint32) error {
-	// Convert router ID to bytes
-	var igpRouterIDBytes []byte
-	if routerID.Is4() {
-		igpRouterIDBytes = routerID.AsSlice()
-	} else {
-		igpRouterIDBytes = routerID.AsSlice()
-	}
-
 	// Build the same NLRI for withdrawal
 	nodeDescriptor := &api.LsNodeDescriptor{
 		Asn:         asn,
 		BgpLsId:     0,
-		IgpRouterId: string(igpRouterIDBytes),
+		IgpRouterId: routerID.String(), // Use string representation
 		BgpRouterId: routerID.String(),
 		Pseudonode:  false,
 	}
