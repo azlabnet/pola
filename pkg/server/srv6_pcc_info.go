@@ -6,6 +6,7 @@ package server
 
 import (
 	"net/netip"
+	"time"
 
 	"github.com/nttcom/pola/internal/pkg/gobgp"
 	"github.com/nttcom/pola/internal/pkg/table"
@@ -176,8 +177,13 @@ func (s *Server) updateTopologyWithPccSRv6Info(session *Session) {
 	// Inject into BGP-LS if GoBGP client is configured
 	go s.injectPccInfoToBGPLS(session.peerAddr, info)
 	
-	// Discover and inject link information
-	go s.discoverAndInjectLinks(session.peerAddr)
+	// Discover and inject link information (delayed to allow other nodes to register)
+	// This ensures all nodes are registered before creating links
+	go func() {
+		// Wait 5 seconds for other nodes to register
+		time.Sleep(5 * time.Second)
+		s.discoverAndInjectLinks(session.peerAddr)
+	}()
 }
 
 // injectPccInfoToBGPLS injects PCC SRv6 information into BGP-LS via GoBGP
