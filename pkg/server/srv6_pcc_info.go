@@ -8,6 +8,7 @@ import (
 	"net/netip"
 
 	"github.com/nttcom/pola/internal/pkg/gobgp"
+	"github.com/nttcom/pola/internal/pkg/table"
 	"github.com/nttcom/pola/pkg/packet/pcep"
 	"go.uber.org/zap"
 )
@@ -169,6 +170,9 @@ func (s *Server) updateTopologyWithPccSRv6Info(session *Session) {
 		zap.Bool("isReplicator", info.IsReplicator),
 		zap.Strings("capabilities", node.Capabilities))
 
+	// Update TED as well if enabled
+	s.updateTedWithPccInfo(session.peerAddr, info)
+
 	// Inject into BGP-LS if GoBGP client is configured
 	go s.injectPccInfoToBGPLS(session.peerAddr, info)
 }
@@ -206,4 +210,43 @@ func (s *Server) injectPccInfoToBGPLS(peerAddr netip.Addr, info *SRv6PccInfo) {
 		zap.Uint32("asn", asn),
 		zap.String("srv6SID", info.HostSID.String()),
 		zap.String("role", info.Role))
+}
+
+// updateTedWithPccInfo updates TED with PCC SRv6 information
+func (s *Server) updateTedWithPccInfo(peerAddr netip.Addr, info *SRv6PccInfo) {
+	if s.ted == nil {
+		s.logger.Debug("TED is disabled, skipping TED update")
+		return
+	}
+
+	// Use ASN 65000 as default (should match BGP-LS injection)
+	asn := uint32(65000)
+	routerID := peerAddr.String()
+
+	// Find or create node in TED
+	if s.ted.Nodes[asn] == nil {
+		s.ted.Nodes[asn] = make(map[string]*table.LsNode)
+	}
+
+	node, exists := s.ted.Nodes[asn][routerID]
+	if !exists {
+		node = &table.LsNode{
+			Asn:      asn,
+			RouterID: routerID,
+			Links:    make(map[string]*table.LsLink),
+			Prefixes: make(map[string]*table.LsPrefix),
+		}
+		s.ted.Nodes[asn][routerID] = node
+	}
+
+	// Update node hostname with SRv6 SID
+	node.Hostname = info.HostSID.String()
+
+	s.logger.Info("Updated TED with PCC information",
+		zap.String("peerAddr", peerAddr.String()),
+		zap.String("routerID", routerID),
+		zap.Uint32("asn", asn),
+		zap.String("srv6SID", info.HostSID.String()),
+		zap.String("role", info.Role),
+		zap.Int("totalNodes", len(s.ted.Nodes[asn])))
 }
