@@ -135,12 +135,12 @@ func (s *Server) Serve(address string, port string, usidMode bool) error {
 		s.sessionList = append(s.sessionList, ss)
 		go func() {
 			ss.Established()
-			
+
 			// Update topology with PCC's SRv6 information after OPEN exchange
 			if ss.srv6Info != nil {
 				s.updateTopologyWithPccSRv6Info(ss)
 			}
-			
+
 			s.closeSession(ss)
 			ss.logger.Info("close PCEP session")
 		}()
@@ -190,8 +190,12 @@ func (s *Server) SRPolicies() map[netip.Addr][]*table.SRPolicy {
 // updateTopologyFromTED updates the topology graph from BGP-LS TED
 func (s *Server) updateTopologyFromTED() {
 	if s.ted == nil {
+		s.logger.Debug("TED is nil, skipping topology update")
 		return
 	}
+
+	s.logger.Debug("Starting topology update from TED",
+		zap.Int("tedInstanceCount", len(s.ted.Nodes)))
 
 	// Create new topology graph
 	newTopology := NewTopologyGraph(s.logger)
@@ -211,8 +215,10 @@ func (s *Server) updateTopologyFromTED() {
 	}
 
 	// Iterate through TED nodes
+	nodeCount := 0
 	for _, instanceNodes := range s.ted.Nodes {
 		for _, node := range instanceNodes {
+			nodeCount++
 			// Create network node
 			netNode := &NetworkNode{
 				RouterID: node.RouterID,
@@ -329,8 +335,17 @@ func (s *Server) updateTopologyFromTED() {
 		}
 	}
 
+	s.logger.Debug("Processed TED nodes", zap.Int("nodeCount", nodeCount))
+
 	// Replace topology
 	s.topology = newTopology
+
+	// Re-apply PCC SRv6 information from active sessions
+	for _, session := range s.sessionList {
+		if session.srv6Info != nil {
+			s.updateTopologyWithPccSRv6Info(session)
+		}
+	}
 
 	s.logger.Info("Topology updated from TED",
 		zap.Int("nodes", newTopology.NodeCount()),

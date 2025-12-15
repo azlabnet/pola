@@ -147,12 +147,16 @@ func (ss *Session) ReceiveOpen() error {
 	ss.pccCapabilities = pcep.PolaCapability(openMessage.OpenObject.Caps)
 
 	// Parse SRv6 Capability TLV if present
+	ss.logger.Debug("Parsing capabilities from PCEP OPEN",
+		zap.Int("capabilityCount", len(openMessage.OpenObject.Caps)))
 	ss.srv6Info = parseSRv6CapabilityTLV(openMessage.OpenObject.Caps, ss.logger)
 	if ss.srv6Info != nil {
 		ss.logger.Info("Received SRv6 capability from PCC",
 			zap.String("hostSID", ss.srv6Info.HostSID.String()),
 			zap.String("role", ss.srv6Info.Role),
 			zap.Bool("isReplicator", ss.srv6Info.IsReplicator))
+	} else {
+		ss.logger.Debug("No SRv6 capability TLV found in PCEP OPEN")
 	}
 
 	// pccType detection

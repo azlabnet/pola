@@ -5,7 +5,6 @@
 package server
 
 import (
-	"encoding/binary"
 	"net/netip"
 
 	"github.com/nttcom/pola/pkg/packet/pcep"
@@ -30,12 +29,12 @@ const (
 
 // SRv6PccInfo represents SRv6 capability information from PCC
 type SRv6PccInfo struct {
-	HostSID       netip.Addr
-	Locator       netip.Prefix
-	Role          string
-	RoleValue     uint8
-	IsReplicator  bool
-	Capabilities  uint8
+	HostSID      netip.Addr
+	Locator      netip.Prefix
+	Role         string
+	RoleValue    uint8
+	IsReplicator bool
+	Capabilities uint8
 }
 
 // parseSRv6CapabilityTLV parses SRv6 Capability TLV from PCEP OPEN capabilities
