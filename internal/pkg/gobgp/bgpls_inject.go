@@ -57,19 +57,25 @@ func InjectNodeInfo(client api.GobgpApiClient, routerID netip.Addr, asn uint32, 
 	}
 	originAny, _ := anypb.New(originAttr)
 
-	// 2. AS Path (empty for iBGP)
+	// 2. Next Hop (required for BGP-LS, use 0.0.0.0 for local injection)
+	nextHopAttr := &api.NextHopAttribute{
+		NextHop: "0.0.0.0",
+	}
+	nextHopAny, _ := anypb.New(nextHopAttr)
+
+	// 3. AS Path (empty for iBGP)
 	asPathAttr := &api.AsPathAttribute{
 		Segments: []*api.AsSegment{},
 	}
 	asPathAny, _ := anypb.New(asPathAttr)
 
-	// 3. Local Pref (for iBGP)
+	// 4. Local Pref (for iBGP)
 	localPrefAttr := &api.LocalPrefAttribute{
 		LocalPref: 100,
 	}
 	localPrefAny, _ := anypb.New(localPrefAttr)
 
-	// 4. BGP-LS Attribute (Node attributes)
+	// 5. BGP-LS Attribute (Node attributes)
 	// Add node name attribute if available
 	lsAttribute := &api.LsAttribute{
 		Node: &api.LsAttributeNode{
@@ -89,7 +95,7 @@ func InjectNodeInfo(client api.GobgpApiClient, routerID netip.Addr, asn uint32, 
 
 	path := &api.Path{
 		Nlri:   lsAddrPrefixAny,
-		Pattrs: []*anypb.Any{originAny, asPathAny, localPrefAny, lsAttributeAny},
+		Pattrs: []*anypb.Any{originAny, nextHopAny, asPathAny, localPrefAny, lsAttributeAny},
 		Family: family,
 	}
 
@@ -213,6 +219,9 @@ func InjectLinkInfo(client api.GobgpApiClient,
 	originAttr := &api.OriginAttribute{Origin: 0}
 	originAny, _ := anypb.New(originAttr)
 
+	nextHopAttr := &api.NextHopAttribute{NextHop: "0.0.0.0"}
+	nextHopAny, _ := anypb.New(nextHopAttr)
+
 	asPathAttr := &api.AsPathAttribute{Segments: []*api.AsSegment{}}
 	asPathAny, _ := anypb.New(asPathAttr)
 
@@ -234,7 +243,7 @@ func InjectLinkInfo(client api.GobgpApiClient,
 
 	path := &api.Path{
 		Nlri:   lsAddrPrefixAny,
-		Pattrs: []*anypb.Any{originAny, asPathAny, localPrefAny, lsAttributeAny},
+		Pattrs: []*anypb.Any{originAny, nextHopAny, asPathAny, localPrefAny, lsAttributeAny},
 		Family: family,
 	}
 
