@@ -175,6 +175,9 @@ func (s *Server) updateTopologyWithPccSRv6Info(session *Session) {
 
 	// Inject into BGP-LS if GoBGP client is configured
 	go s.injectPccInfoToBGPLS(session.peerAddr, info)
+	
+	// Discover and inject link information
+	go s.discoverAndInjectLinks(session.peerAddr)
 }
 
 // injectPccInfoToBGPLS injects PCC SRv6 information into BGP-LS via GoBGP
@@ -267,4 +270,102 @@ func (s *Server) updateTedWithPccInfo(peerAddr netip.Addr, info *SRv6PccInfo) {
 		zap.String("role", info.Role),
 		zap.Int("totalNodes", len(s.ted.Nodes[asn])),
 		zap.Int("prefixes", len(node.Prefixes)))
+}
+
+// discoverAndInjectLinks discovers links from this node to other nodes in topology
+func (s *Server) discoverAndInjectLinks(nodeAddr netip.Addr) {
+	if s.gobgpClient == nil {
+		return
+	}
+
+	// Wait a bit to ensure other nodes are registered
+	// In a production system, this should use a more sophisticated
+	// neighbor discovery mechanism (e.g., LLDP, BGP-LS from routers)
+	// For now, we create links between all known nodes in the same locator
+	
+	s.topology.mu.RLock()
+	allNodes := make([]netip.Addr, 0, len(s.topology.Nodes))
+	for _, node := range s.topology.Nodes {
+		allNodes = append(allNodes, node.Addr)
+	}
+	s.topology.mu.RUnlock()
+
+	// Get source node info
+	sourceNode := s.topology.GetNode(nodeAddr)
+	if sourceNode == nil {
+		s.logger.Warn("Source node not found in topology for link injection",
+			zap.String("nodeAddr", nodeAddr.String()))
+		return
+	}
+
+	// Create links to all other nodes in the same /48 locator
+	// This is a simplified topology discovery - in production, use actual neighbor info
+	asn := uint32(65000) // Default ASN
+	
+	for _, remoteAddr := range allNodes {
+		if remoteAddr.Compare(nodeAddr) == 0 {
+			continue // Skip self
+		}
+
+		remoteNode := s.topology.GetNode(remoteAddr)
+		if remoteNode == nil {
+			continue
+		}
+
+		// Check if nodes are in the same locator (simplified check)
+		if !s.areNodesInSameNetwork(sourceNode, remoteNode) {
+			continue
+		}
+
+		// Inject bidirectional links
+		// Link from nodeAddr to remoteAddr
+		err := gobgp.InjectLinkInfo(s.gobgpClient,
+			nodeAddr, remoteAddr,
+			asn, asn,
+			10) // Default metric
+		if err != nil {
+			s.logger.Error("Failed to inject link into BGP-LS",
+				zap.Error(err),
+				zap.String("source", nodeAddr.String()),
+				zap.String("destination", remoteAddr.String()))
+			continue
+		}
+
+		// Add link to topology graph
+		link := &NetworkLink{
+			Source:      nodeAddr,
+			Destination: remoteAddr,
+			Metric:      10,
+			IsUp:        true,
+		}
+		s.topology.AddLink(link)
+
+		s.logger.Info("Injected link into BGP-LS and topology",
+			zap.String("source", nodeAddr.String()),
+			zap.String("destination", remoteAddr.String()),
+			zap.Uint32("metric", 10))
+	}
+}
+
+// areNodesInSameNetwork checks if two nodes are in the same network
+// Simplified version - checks if SRv6 locators overlap
+func (s *Server) areNodesInSameNetwork(node1, node2 *NetworkNode) bool {
+	// If both nodes have SRv6 locators, check if they're in the same /48
+	if !node1.SRv6Locator.IsValid() || !node2.SRv6Locator.IsValid() {
+		// Fallback: assume all nodes are connected if no locator info
+		return true
+	}
+
+	// Check if locators share the same /48 prefix
+	locator1Bytes := node1.SRv6Locator.Addr().As16()
+	locator2Bytes := node2.SRv6Locator.Addr().As16()
+
+	// Compare first 6 bytes (48 bits)
+	for i := 0; i < 6; i++ {
+		if locator1Bytes[i] != locator2Bytes[i] {
+			return false
+		}
+	}
+
+	return true
 }
