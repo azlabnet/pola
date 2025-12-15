@@ -162,7 +162,12 @@ func (s *Server) Serve(address string, port string, usidMode bool) error {
 
 			// Update topology with PCC's SRv6 information after OPEN exchange
 			if ss.srv6Info != nil {
+				s.logger.Info("Calling updateTopologyWithPccSRv6Info",
+					zap.String("peerAddr", ss.peerAddr.String()),
+					zap.String("srv6SID", ss.srv6Info.HostSID.String()))
 				s.updateTopologyWithPccSRv6Info(ss)
+			} else {
+				s.logger.Debug("No SRv6 info to update topology")
 			}
 
 			s.closeSession(ss)
