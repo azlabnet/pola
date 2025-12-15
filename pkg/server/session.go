@@ -28,8 +28,8 @@ type Session struct {
 	keepAlive       uint8
 	pccType         pcep.PccType
 	pccCapabilities []pcep.CapabilityInterface
-	mcastState      *McastStateManager  // Multicast state manager
-	mcastPath       *McastPathComputer  // Multicast path computer
+	mcastState      *McastStateManager // Multicast state manager
+	mcastPath       *McastPathComputer // Multicast path computer
 }
 
 func NewSession(sessionID uint8, peerAddr netip.Addr, tcpConn *net.TCPConn, topology *TopologyGraph, logger *zap.Logger) *Session {
@@ -523,10 +523,10 @@ func (ss *Session) handleMcastJoin(messageLength uint16) error {
 	// Get all client addresses
 	clientAddrs := make([]netip.Addr, 0, len(group.Clients))
 	qosRequirements := make(map[string]interface{})
-	
+
 	for _, c := range group.Clients {
 		clientAddrs = append(clientAddrs, c.ClientAddr)
-		
+
 		// Use highest QoS requirements among all clients
 		if c.BandwidthKbps > 0 {
 			if bw, ok := qosRequirements["bandwidth_kbps"].(uint16); !ok || c.BandwidthKbps > bw {
@@ -545,10 +545,14 @@ func (ss *Session) handleMcastJoin(messageLength uint16) error {
 		}
 	}
 
-	// Compute paths (use source from group or session peer address)
+	// Compute paths (use source from group)
 	sourceAddr := group.SourceAddr
 	if !sourceAddr.IsValid() {
-		sourceAddr = ss.peerAddr // Fallback to session peer address
+		ss.logger.Warn("No source address registered for multicast group",
+			zap.Uint16("groupID", joinMsg.MGROUPObject.GroupID),
+			zap.String("hint", "Source node should send MCAST_REPORT with SourceAddr"),
+		)
+		return nil
 	}
 
 	rpaths, err := ss.mcastPath.ComputePaths(sourceAddr, clientAddrs, qosRequirements)
@@ -606,10 +610,10 @@ func (ss *Session) handleMcastLeave(messageLength uint16) error {
 	// Recompute multicast paths for remaining clients
 	clientAddrs := make([]netip.Addr, 0, len(group.Clients))
 	qosRequirements := make(map[string]interface{})
-	
+
 	for _, c := range group.Clients {
 		clientAddrs = append(clientAddrs, c.ClientAddr)
-		
+
 		// Use highest QoS requirements among all clients
 		if c.BandwidthKbps > 0 {
 			if bw, ok := qosRequirements["bandwidth_kbps"].(uint16); !ok || c.BandwidthKbps > bw {
@@ -631,7 +635,11 @@ func (ss *Session) handleMcastLeave(messageLength uint16) error {
 	// Compute updated paths
 	sourceAddr := group.SourceAddr
 	if !sourceAddr.IsValid() {
-		sourceAddr = ss.peerAddr
+		ss.logger.Warn("No source address registered for multicast group",
+			zap.Uint16("groupID", leaveMsg.MGROUPObject.GroupID),
+			zap.String("hint", "Source node should send MCAST_REPORT with SourceAddr"),
+		)
+		return nil
 	}
 
 	rpaths, err := ss.mcastPath.ComputePaths(sourceAddr, clientAddrs, qosRequirements)
@@ -666,6 +674,56 @@ func (ss *Session) handleMcastReport(messageLength uint16) error {
 		zap.String("groupAddr", reportMsg.MGROUPObject.GroupAddr.String()),
 	)
 
+	// Register source address if present (S-bit set)
+	if reportMsg.MGROUPObject.SourceAddr.IsValid() {
+		ss.mcastState.SetSource(reportMsg.MGROUPObject.GroupID, reportMsg.MGROUPObject.SourceAddr)
+		ss.logger.Info("Registered multicast source from MCAST_REPORT",
+			zap.Uint16("groupID", reportMsg.MGROUPObject.GroupID),
+			zap.String("sourceAddr", reportMsg.MGROUPObject.SourceAddr.String()),
+		)
+
+		// Recompute paths if clients already exist
+		if group, exists := ss.mcastState.GetGroup(reportMsg.MGROUPObject.GroupID); exists && len(group.Clients) > 0 {
+			ss.logger.Info("Recomputing paths with new source",
+				zap.Uint16("groupID", reportMsg.MGROUPObject.GroupID),
+				zap.Int("numClients", len(group.Clients)),
+			)
+
+			clientAddrs := make([]netip.Addr, 0, len(group.Clients))
+			qosRequirements := make(map[string]interface{})
+
+			for _, c := range group.Clients {
+				clientAddrs = append(clientAddrs, c.ClientAddr)
+				if c.BandwidthKbps > 0 {
+					if bw, ok := qosRequirements["bandwidth_kbps"].(uint16); !ok || c.BandwidthKbps > bw {
+						qosRequirements["bandwidth_kbps"] = c.BandwidthKbps
+					}
+				}
+				if c.LatencyMs > 0 {
+					if lat, ok := qosRequirements["latency_ms"].(uint32); !ok || c.LatencyMs < lat {
+						qosRequirements["latency_ms"] = c.LatencyMs
+					}
+				}
+				if c.Reliability > 0 {
+					if rel, ok := qosRequirements["reliability"].(uint8); !ok || c.Reliability > rel {
+						qosRequirements["reliability"] = c.Reliability
+					}
+				}
+			}
+
+			rpaths, err := ss.mcastPath.ComputePaths(reportMsg.MGROUPObject.SourceAddr, clientAddrs, qosRequirements)
+			if err != nil {
+				ss.logger.Error("Failed to recompute multicast paths",
+					zap.Error(err))
+			} else {
+				if err := ss.sendMcastUpdate(reportMsg.MGROUPObject, rpaths); err != nil {
+					ss.logger.Error("Failed to send MCAST_UPDATE after source registration",
+						zap.Error(err))
+				}
+			}
+		}
+	}
+
 	if reportMsg.MCLIENTObject != nil {
 		ss.logger.Debug("MCAST_REPORT includes client info",
 			zap.String("clientAddr", reportMsg.MCLIENTObject.ClientAddr.String()),
@@ -683,7 +741,7 @@ func (ss *Session) sendMcastUpdate(mgroupObj *pcep.MGROUPObject, rpaths []*pcep.
 // SendMcastUpdate sends MCAST_UPDATE message to PCC
 func (ss *Session) SendMcastUpdate(groupID uint16, groupAddr netip.Addr, rpaths []*pcep.SRv6RPATHObject) error {
 	updateMsg := pcep.NewMcastUpdateMessage(groupID, groupAddr, rpaths)
-	
+
 	byteMsg, err := updateMsg.Serialize()
 	if err != nil {
 		return fmt.Errorf("failed to serialize MCAST_UPDATE: %w", err)

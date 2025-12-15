@@ -91,9 +91,9 @@ const ( // PCEP Object-Class (1 byte) Ref: https://www.iana.org/assignments/pcep
 	OC_EXPLICIT_PEER_ROUTE_OBJECT_TYPE       uint8 = 0x2d // RFC9757
 	OC_PEER_PREFIX_ADVERTISEMENT_OBJECT_TYPE uint8 = 0x2e // RFC9757
 	// Multicast Extension for SRv6 End.Replicate
-	OC_MGROUP                                uint8 = 0x30 // Multicast Group Object
-	OC_MCLIENT                               uint8 = 0x31 // Multicast Client Object
-	OC_SRV6_RPATH                            uint8 = 0x32 // SRv6 Replication Path Object
+	OC_MGROUP     uint8 = 0x30 // Multicast Group Object
+	OC_MCLIENT    uint8 = 0x31 // Multicast Client Object
+	OC_SRV6_RPATH uint8 = 0x32 // SRv6 Replication Path Object
 )
 
 type CommonObjectHeader struct { // RFC5440 7.2
@@ -1448,52 +1448,86 @@ func (o *VendorInformationObject) Preference() uint32 {
 // ========================================================================
 
 const (
-	OT_MGROUP_MGROUP uint8 = 0x01
-	OT_MCLIENT_MCLIENT uint8 = 0x01
+	OT_MGROUP_MGROUP    uint8 = 0x01
+	OT_MCLIENT_MCLIENT  uint8 = 0x01
 	OT_SRV6_RPATH_RPATH uint8 = 0x01
 )
 
 // MGROUP Object - Multicast Group Information
+// Flags:
+//
+//	0x80 (S-bit): SourceAddr is present
 type MGROUPObject struct {
 	CommonObjectHeader
-	GroupID    uint16      // Multicast Group ID
-	SessionID  uint8       // Session ID
-	Flags      uint8       // Flags for group state
-	GroupAddr  netip.Addr  // Multicast group address (IPv6)
+	GroupID    uint16     // Multicast Group ID
+	SessionID  uint8      // Session ID
+	Flags      uint8      // Flags for group state (bit 0x80: SourceAddr present)
+	GroupAddr  netip.Addr // Multicast group address (IPv6)
+	SourceAddr netip.Addr // Multicast source address (optional, if S-bit set)
 }
+
+const (
+	MGROUP_FLAG_SOURCE_PRESENT uint8 = 0x80 // S-bit: SourceAddr is present
+)
 
 func (o *MGROUPObject) DecodeFromBytes(objectType uint8, body []uint8) error {
 	if len(body) < 20 {
 		return errors.New("MGROUP Object body too short")
 	}
-	
+
 	o.GroupID = binary.BigEndian.Uint16(body[0:2])
 	o.SessionID = body[2]
 	o.Flags = body[3]
-	
+
 	// GroupAddr (16 bytes IPv6)
 	addr, ok := netip.AddrFromSlice(body[4:20])
 	if !ok {
 		return errors.New("invalid group address")
 	}
 	o.GroupAddr = addr
-	
+
+	// SourceAddr (optional, 16 bytes IPv6)
+	if (o.Flags & MGROUP_FLAG_SOURCE_PRESENT) != 0 {
+		if len(body) < 36 {
+			return errors.New("MGROUP Object body too short for SourceAddr")
+		}
+		srcAddr, ok := netip.AddrFromSlice(body[20:36])
+		if !ok {
+			return errors.New("invalid source address")
+		}
+		o.SourceAddr = srcAddr
+	}
+
 	return nil
 }
 
 func (o *MGROUPObject) Serialize() ([]uint8, error) {
-	body := make([]uint8, 20)
+	bodySize := uint16(20)
+	if o.SourceAddr.IsValid() {
+		bodySize = 36
+		o.Flags |= MGROUP_FLAG_SOURCE_PRESENT
+	} else {
+		o.Flags &^= MGROUP_FLAG_SOURCE_PRESENT
+	}
+
+	body := make([]uint8, bodySize)
 	binary.BigEndian.PutUint16(body[0:2], o.GroupID)
 	body[2] = o.SessionID
 	body[3] = o.Flags
-	
+
 	// GroupAddr
 	addrBytes := o.GroupAddr.As16()
 	copy(body[4:20], addrBytes[:])
-	
-	o.ObjectLength = uint16(COMMON_OBJECT_HEADER_LENGTH + 20)
+
+	// SourceAddr (optional)
+	if o.SourceAddr.IsValid() {
+		srcAddrBytes := o.SourceAddr.As16()
+		copy(body[20:36], srcAddrBytes[:])
+	}
+
+	o.ObjectLength = COMMON_OBJECT_HEADER_LENGTH + bodySize
 	hdr := o.CommonObjectHeader.Serialize()
-	
+
 	return append(hdr, body...), nil
 }
 
@@ -1510,57 +1544,72 @@ func NewMGROUPObject(groupID uint16, groupAddr netip.Addr) *MGROUPObject {
 	}
 }
 
+// NewMGROUPObjectWithSource creates MGROUP Object with source address
+func NewMGROUPObjectWithSource(groupID uint16, groupAddr netip.Addr, sourceAddr netip.Addr) *MGROUPObject {
+	return &MGROUPObject{
+		CommonObjectHeader: CommonObjectHeader{
+			ObjectClass: OC_MGROUP,
+			ObjectType:  OT_MGROUP_MGROUP,
+			PFlag:       false,
+			IFlag:       false,
+		},
+		GroupID:    groupID,
+		GroupAddr:  groupAddr,
+		SourceAddr: sourceAddr,
+	}
+}
+
 // MCLIENT Object - Multicast Client Information
 type MCLIENTObject struct {
 	CommonObjectHeader
-	ClientAddr     netip.Addr // Client address (IPv6)
-	Priority       uint8      // Client priority
-	QoSClass       uint8      // QoS class
-	BandwidthKbps  uint16     // Required bandwidth in Kbps
-	LatencyMs      uint32     // Max latency in ms
-	Reliability    uint8      // Reliability requirement (0-100%)
-	Padding        [3]uint8   // Padding to 4-byte boundary
+	ClientAddr    netip.Addr // Client address (IPv6)
+	Priority      uint8      // Client priority
+	QoSClass      uint8      // QoS class
+	BandwidthKbps uint16     // Required bandwidth in Kbps
+	LatencyMs     uint32     // Max latency in ms
+	Reliability   uint8      // Reliability requirement (0-100%)
+	Padding       [3]uint8   // Padding to 4-byte boundary
 }
 
 func (o *MCLIENTObject) DecodeFromBytes(objectType uint8, body []uint8) error {
 	if len(body) < 28 {
 		return errors.New("MCLIENT Object body too short")
 	}
-	
+
 	// ClientAddr (16 bytes IPv6)
 	addr, ok := netip.AddrFromSlice(body[0:16])
 	if !ok {
 		return errors.New("invalid client address")
 	}
 	o.ClientAddr = addr
-	
+
 	o.Priority = body[16]
 	o.QoSClass = body[17]
 	o.BandwidthKbps = binary.BigEndian.Uint16(body[18:20])
 	o.LatencyMs = binary.BigEndian.Uint32(body[20:24])
 	o.Reliability = body[24]
 	// body[25:28] is padding
-	
+
 	return nil
 }
 
 func (o *MCLIENTObject) Serialize() ([]uint8, error) {
 	body := make([]uint8, 28)
-	
+
 	// ClientAddr
 	addrBytes := o.ClientAddr.As16()
 	copy(body[0:16], addrBytes[:])
-	
+
 	body[16] = o.Priority
 	body[17] = o.QoSClass
 	binary.BigEndian.PutUint16(body[18:20], o.BandwidthKbps)
 	binary.BigEndian.PutUint32(body[20:24], o.LatencyMs)
 	body[24] = o.Reliability
 	// body[25:28] is padding (already zeroed)
-	
+
 	o.ObjectLength = uint16(COMMON_OBJECT_HEADER_LENGTH + 28)
 	hdr := o.CommonObjectHeader.Serialize()
-	
+
 	return append(hdr, body...), nil
 }
 
@@ -1599,21 +1648,21 @@ func (o *SRv6RPATHObject) DecodeFromBytes(objectType uint8, body []uint8) error 
 	if len(body) < 20 {
 		return errors.New("SRV6_RPATH Object body too short")
 	}
-	
+
 	// DestAddr (16 bytes IPv6)
 	addr, ok := netip.AddrFromSlice(body[0:16])
 	if !ok {
 		return errors.New("invalid destination address")
 	}
 	o.DestAddr = addr
-	
+
 	o.Flags = body[16]
 	// body[17:20] is padding
-	
+
 	// Parse SID list
 	remaining := body[20:]
 	o.SegmentIDs = make([]netip.Addr, 0)
-	
+
 	for len(remaining) >= 16 {
 		sid, ok := netip.AddrFromSlice(remaining[0:16])
 		if !ok {
@@ -1622,21 +1671,21 @@ func (o *SRv6RPATHObject) DecodeFromBytes(objectType uint8, body []uint8) error 
 		o.SegmentIDs = append(o.SegmentIDs, sid)
 		remaining = remaining[16:]
 	}
-	
+
 	return nil
 }
 
 func (o *SRv6RPATHObject) Serialize() ([]uint8, error) {
 	bodyLen := 20 + (len(o.SegmentIDs) * 16)
 	body := make([]uint8, bodyLen)
-	
+
 	// DestAddr
 	addrBytes := o.DestAddr.As16()
 	copy(body[0:16], addrBytes[:])
-	
+
 	body[16] = o.Flags
 	// body[17:20] is padding (already zeroed)
-	
+
 	// SID list
 	offset := 20
 	for _, sid := range o.SegmentIDs {
@@ -1644,10 +1693,10 @@ func (o *SRv6RPATHObject) Serialize() ([]uint8, error) {
 		copy(body[offset:offset+16], sidBytes[:])
 		offset += 16
 	}
-	
+
 	o.ObjectLength = uint16(COMMON_OBJECT_HEADER_LENGTH) + uint16(bodyLen)
 	hdr := o.CommonObjectHeader.Serialize()
-	
+
 	return append(hdr, body...), nil
 }
 
@@ -1656,7 +1705,7 @@ func NewSRv6RPATHObject(destAddr netip.Addr, sids []netip.Addr, isAdd bool) *SRv
 	if isAdd {
 		flags = SRV6_RPATH_FLAG_ADD
 	}
-	
+
 	return &SRv6RPATHObject{
 		CommonObjectHeader: CommonObjectHeader{
 			ObjectClass: OC_SRV6_RPATH,

@@ -4,6 +4,45 @@
 
 RFC 9524 SRv6 End.ReplicateをベースとしたマルチキャストのためのPCEPパス計算アルゴリズムを実装しました。
 
+## マルチキャストソースの判別
+
+### ソース登録の仕組み
+
+マルチポイントSRv6において、IPマルチキャストを受信してSRv6ヘッダを付与するソースノードを判別するため、以下の仕組みを実装：
+
+1. **MGROUP Objectの拡張**
+   - `SourceAddr`フィールドを追加（オプショナル、16バイト）
+   - `S-bit`フラグ（0x80）でSourceAddrの有無を示す
+   
+2. **MCAST_REPORTによるソース登録**
+   - ソースノードがPCEに`MCAST_REPORT`を送信
+   - MGROUPオブジェクトに`SourceAddr`を含める（S-bit=1）
+   - PCEがソース情報を保存し、パス計算に使用
+   
+3. **パス計算のトリガー**
+   - クライアントが`MCAST_JOIN`を送信
+   - PCEは登録済みのソースアドレスを使用してSteiner Treeを計算
+   - ソース未登録の場合は警告を出力し、パス計算をスキップ
+
+### メッセージシーケンス
+
+```
+ソースノード              PCE                クライアントノード
+    |                     |                        |
+    |-- PCEP Session ---->|<---- PCEP Session ----|
+    |                     |                        |
+    |-- MCAST_REPORT ---->|                        |
+    |   (SourceAddr set)  |                        |
+    |                     |<---- MCAST_JOIN -------|
+    |                     |  (clientAddr, QoS)     |
+    |                     |                        |
+    |                     |-- Compute Steiner Tree-|
+    |                     |   (source -> clients)  |
+    |                     |                        |
+    |                     |---- MCAST_UPDATE ----->|
+    |                     |   (SID lists, rpaths)  |
+```
+
 ## 実装したコンポーネント
 
 ### 1. トポロジ管理 (`mcast_topology.go`)
