@@ -31,6 +31,7 @@ type Session struct {
 	mcastState      *McastStateManager // Multicast state manager
 	mcastPath       *McastPathComputer // Multicast path computer
 	srv6Info        *SRv6PccInfo       // SRv6 capability from PCC
+	onOpenComplete  func(*Session)     // Callback after OPEN exchange
 }
 
 func NewSession(sessionID uint8, peerAddr netip.Addr, tcpConn *net.TCPConn, topology *TopologyGraph, logger *zap.Logger) *Session {
@@ -53,6 +54,12 @@ func (ss *Session) Established() {
 		return
 	}
 	ss.logger.Debug("PCEP session established")
+
+	// Notify parent that OPEN exchange is complete and SRv6 info is available
+	// This allows topology update before entering the keepalive loop
+	if ss.onOpenComplete != nil {
+		ss.onOpenComplete(ss)
+	}
 
 	// Send the initial keepalive message
 	if err := ss.SendKeepalive(); err != nil {

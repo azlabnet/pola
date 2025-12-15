@@ -156,19 +156,21 @@ func (s *Server) Serve(address string, port string, usidMode bool) error {
 		ss := NewSession(sessionID, peerAddrPort.Addr(), tcpConn, s.topology, s.logger)
 		ss.logger.Info("start PCEP session")
 
-		s.sessionList = append(s.sessionList, ss)
-		go func() {
-			ss.Established()
-
-			// Update topology with PCC's SRv6 information after OPEN exchange
-			if ss.srv6Info != nil {
+		// Set callback to update topology after OPEN exchange
+		ss.onOpenComplete = func(session *Session) {
+			if session.srv6Info != nil {
 				s.logger.Info("Calling updateTopologyWithPccSRv6Info",
-					zap.String("peerAddr", ss.peerAddr.String()),
-					zap.String("srv6SID", ss.srv6Info.HostSID.String()))
-				s.updateTopologyWithPccSRv6Info(ss)
+					zap.String("peerAddr", session.peerAddr.String()),
+					zap.String("srv6SID", session.srv6Info.HostSID.String()))
+				s.updateTopologyWithPccSRv6Info(session)
 			} else {
 				s.logger.Debug("No SRv6 info to update topology")
 			}
+		}
+
+		s.sessionList = append(s.sessionList, ss)
+		go func() {
+			ss.Established()
 
 			s.closeSession(ss)
 			ss.logger.Info("close PCEP session")
