@@ -340,7 +340,12 @@ func (s *Server) discoverAndInjectLinks(nodeAddr netip.Addr) {
 		}
 		s.topology.AddLink(link)
 
-		s.logger.Info("Injected link into BGP-LS and topology",
+		// Add link to TED if enabled
+		if s.ted != nil {
+			s.addLinkToTed(nodeAddr, remoteAddr, asn, 10)
+		}
+
+		s.logger.Info("Injected link into BGP-LS, topology, and TED",
 			zap.String("source", nodeAddr.String()),
 			zap.String("destination", remoteAddr.String()),
 			zap.Uint32("metric", 10))
@@ -368,4 +373,59 @@ func (s *Server) areNodesInSameNetwork(node1, node2 *NetworkNode) bool {
 	}
 
 	return true
+}
+
+// addLinkToTed adds a link to the TED
+func (s *Server) addLinkToTed(localAddr, remoteAddr netip.Addr, asn uint32, metric uint32) {
+	if s.ted == nil {
+		return
+	}
+
+	localRouterID := localAddr.String()
+	remoteRouterID := remoteAddr.String()
+
+	// Ensure both nodes exist in TED
+	if s.ted.Nodes[asn] == nil {
+		s.ted.Nodes[asn] = make(map[string]*table.LsNode)
+	}
+
+	localNode, localExists := s.ted.Nodes[asn][localRouterID]
+	if !localExists {
+		localNode = &table.LsNode{
+			Asn:      asn,
+			RouterID: localRouterID,
+			Links:    make([]*table.LsLink, 0),
+			Prefixes: make([]*table.LsPrefixV4, 0),
+		}
+		s.ted.Nodes[asn][localRouterID] = localNode
+	}
+
+	remoteNode, remoteExists := s.ted.Nodes[asn][remoteRouterID]
+	if !remoteExists {
+		remoteNode = &table.LsNode{
+			Asn:      asn,
+			RouterID: remoteRouterID,
+			Links:    make([]*table.LsLink, 0),
+			Prefixes: make([]*table.LsPrefixV4, 0),
+		}
+		s.ted.Nodes[asn][remoteRouterID] = remoteNode
+	}
+
+	// Create link
+	link := &table.LsLink{
+		LocalNode:  localNode,
+		RemoteNode: remoteNode,
+		Metrics: []*table.Metric{
+			table.NewMetric(table.IGP_METRIC, metric),
+		},
+	}
+
+	// Add link to local node's link list
+	localNode.Links = append(localNode.Links, link)
+
+	s.logger.Debug("Added link to TED",
+		zap.String("localNode", localRouterID),
+		zap.String("remoteNode", remoteRouterID),
+		zap.Uint32("metric", metric),
+		zap.Int("localNodeLinks", len(localNode.Links)))
 }
