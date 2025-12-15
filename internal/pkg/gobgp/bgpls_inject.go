@@ -18,11 +18,11 @@ import (
 func InjectNodeInfo(client api.GobgpApiClient, routerID netip.Addr, asn uint32, srv6SID netip.Addr) error {
 	// Build BGP-LS Node Descriptor
 	nodeDescriptor := &api.LsNodeDescriptor{
-		Asn:          asn,
-		BgpLsId:      0, // BGP-LS Identifier (can be 0 for PCEP-derived topology)
-		IgpRouterId:  routerID.String(),
-		BgpRouterId:  routerID.String(),
-		Pseudonode:   false,
+		Asn:         asn,
+		BgpLsId:     0, // BGP-LS Identifier (can be 0 for PCEP-derived topology)
+		IgpRouterId: routerID.String(),
+		BgpRouterId: routerID.String(),
+		Pseudonode:  false,
 	}
 
 	// Build BGP-LS Node NLRI
@@ -41,7 +41,7 @@ func InjectNodeInfo(client api.GobgpApiClient, routerID netip.Addr, asn uint32, 
 		Type:       api.LsNLRIType_LS_NLRI_NODE,
 		Nlri:       nodeNLRIAny,
 		ProtocolId: api.LsProtocolID_LS_PROTOCOL_STATIC, // PCEP-derived = static
-		Identifier: 0, // Instance identifier
+		Identifier: 0,                                   // Instance identifier
 	}
 
 	lsAddrPrefixAny, err := anypb.New(lsAddrPrefix)
@@ -73,7 +73,7 @@ func InjectNodeInfo(client api.GobgpApiClient, routerID netip.Addr, asn uint32, 
 	// Add node name attribute if available
 	lsAttribute := &api.LsAttribute{
 		Node: &api.LsAttributeNode{
-			Name: fmt.Sprintf("PCC-%s", routerID.String()),
+			Name:          fmt.Sprintf("PCC-%s", routerID.String()),
 			LocalRouterId: routerID.String(),
 			// Add SRv6 capabilities if needed
 			// SrCapabilities: ...
@@ -99,7 +99,7 @@ func InjectNodeInfo(client api.GobgpApiClient, routerID netip.Addr, asn uint32, 
 	})
 
 	if err != nil {
-		return fmt.Errorf("failed to inject BGP-LS node (Router ID: %s, ASN: %d): %w", 
+		return fmt.Errorf("failed to inject BGP-LS node (Router ID: %s, ASN: %d): %w",
 			routerID.String(), asn, err)
 	}
 
@@ -110,11 +110,11 @@ func InjectNodeInfo(client api.GobgpApiClient, routerID netip.Addr, asn uint32, 
 func DeleteNodeInfo(client api.GobgpApiClient, routerID netip.Addr, asn uint32) error {
 	// Build the same NLRI for withdrawal
 	nodeDescriptor := &api.LsNodeDescriptor{
-		Asn:          asn,
-		BgpLsId:      0,
-		IgpRouterId:  routerID.String(),
-		BgpRouterId:  routerID.String(),
-		Pseudonode:   false,
+		Asn:         asn,
+		BgpLsId:     0,
+		IgpRouterId: routerID.String(),
+		BgpRouterId: routerID.String(),
+		Pseudonode:  false,
 	}
 
 	nodeNLRI := &api.LsNodeNLRI{
@@ -153,7 +153,7 @@ func DeleteNodeInfo(client api.GobgpApiClient, routerID netip.Addr, asn uint32) 
 	})
 
 	if err != nil {
-		return fmt.Errorf("failed to delete BGP-LS node (Router ID: %s): %w", 
+		return fmt.Errorf("failed to delete BGP-LS node (Router ID: %s): %w",
 			routerID.String(), err)
 	}
 
@@ -161,11 +161,11 @@ func DeleteNodeInfo(client api.GobgpApiClient, routerID netip.Addr, asn uint32) 
 }
 
 // InjectLinkInfo injects a link into BGP-LS (for future use)
-func InjectLinkInfo(client api.GobgpApiClient, 
-	localRouterID, remoteRouterID netip.Addr, 
+func InjectLinkInfo(client api.GobgpApiClient,
+	localRouterID, remoteRouterID netip.Addr,
 	localASN, remoteASN uint32,
 	metric uint32) error {
-	
+
 	// Build local and remote node descriptors
 	localNode := &api.LsNodeDescriptor{
 		Asn:         localASN,

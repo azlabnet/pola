@@ -21,22 +21,22 @@ import (
 )
 
 type Server struct {
-	sessionList  []*Session
-	ted          *table.LsTed
-	topology     *TopologyGraph // Multicast topology graph
-	logger       *zap.Logger
-	gobgpClient  api.GobgpApiClient // GoBGP client for BGP-LS injection
+	sessionList []*Session
+	ted         *table.LsTed
+	topology    *TopologyGraph // Multicast topology graph
+	logger      *zap.Logger
+	gobgpClient api.GobgpApiClient // GoBGP client for BGP-LS injection
 }
 
 type PceOptions struct {
-	PcepAddr      string
-	PcepPort      string
-	GrpcAddr      string
-	GrpcPort      string
-	TedEnable     bool
-	USidMode      bool
-	GobgpAddr     string // GoBGP gRPC address for BGP-LS injection
-	GobgpPort     string // GoBGP gRPC port
+	PcepAddr  string
+	PcepPort  string
+	GrpcAddr  string
+	GrpcPort  string
+	TedEnable bool
+	USidMode  bool
+	GobgpAddr string // GoBGP gRPC address for BGP-LS injection
+	GobgpPort string // GoBGP gRPC port
 }
 
 func NewPce(o *PceOptions, logger *zap.Logger, tedElemsChan chan []table.TedElem) ServerError {
@@ -44,7 +44,7 @@ func NewPce(o *PceOptions, logger *zap.Logger, tedElemsChan chan []table.TedElem
 		logger:   logger,
 		topology: NewTopologyGraph(logger),
 	}
-	
+
 	// Initialize GoBGP client for BGP-LS injection if configured
 	if o.GobgpAddr != "" && o.GobgpPort != "" {
 		gobgpAddress := o.GobgpAddr + ":" + o.GobgpPort
@@ -63,7 +63,7 @@ func NewPce(o *PceOptions, logger *zap.Logger, tedElemsChan chan []table.TedElem
 				zap.String("address", gobgpAddress))
 		}
 	}
-	
+
 	if o.TedEnable {
 		s.ted = &table.LsTed{
 			ID:    1,

@@ -168,7 +168,7 @@ func (s *Server) updateTopologyWithPccSRv6Info(session *Session) {
 		zap.String("role", info.Role),
 		zap.Bool("isReplicator", info.IsReplicator),
 		zap.Strings("capabilities", node.Capabilities))
-	
+
 	// Inject into BGP-LS if GoBGP client is configured
 	go s.injectPccInfoToBGPLS(session.peerAddr, info)
 }
@@ -180,32 +180,26 @@ func (s *Server) injectPccInfoToBGPLS(peerAddr netip.Addr, info *SRv6PccInfo) {
 		s.logger.Debug("BGP-LS injection disabled (no GoBGP client)")
 		return
 	}
-	
-	// Convert peer address to router ID (use IPv4 representation for router ID)
-	var routerID netip.Addr
-	if peerAddr.Is4() {
-		routerID = peerAddr
-	} else if peerAddr.Is6() {
-		// For IPv6, try to extract IPv4-mapped address or use a hash
-		// For simplicity, use the last 32 bits as router ID
-		addrBytes := peerAddr.As16()
-		routerID = netip.AddrFrom4([4]byte{addrBytes[12], addrBytes[13], addrBytes[14], addrBytes[15]})
-	}
-	
+
+	// Use peer address directly as router ID (BGP-LS supports both IPv4 and IPv6)
+	routerID := peerAddr
+
 	// Derive ASN from locator or use a default
 	// In a real deployment, this should come from configuration
 	asn := uint32(65000) // Default ASN
-	
+
 	// Inject node into BGP-LS
 	err := gobgp.InjectNodeInfo(s.gobgpClient, routerID, asn, info.HostSID)
 	if err != nil {
 		s.logger.Error("Failed to inject PCC node into BGP-LS",
 			zap.Error(err),
 			zap.String("peerAddr", peerAddr.String()),
-			zap.String("routerID", routerID.String()))
+			zap.String("routerID", routerID.String()),
+			zap.Uint32("asn", asn),
+			zap.String("srv6SID", info.HostSID.String()))
 		return
 	}
-	
+
 	s.logger.Info("Injected PCC node into BGP-LS",
 		zap.String("peerAddr", peerAddr.String()),
 		zap.String("routerID", routerID.String()),

@@ -96,7 +96,7 @@ func main() {
 		TedEnable: c.Global.Ted.Enable,
 		USidMode:  c.Global.USidMode,
 	}
-	
+
 	// Add GoBGP client configuration for BGP-LS injection
 	if c.Global.Gobgp.GrpcClient.Address != "" && c.Global.Gobgp.GrpcClient.Port != "" {
 		o.GobgpAddr = c.Global.Gobgp.GrpcClient.Address
@@ -105,7 +105,7 @@ func main() {
 			zap.String("address", o.GobgpAddr),
 			zap.String("port", o.GobgpPort))
 	}
-	
+
 	if serverErr := server.NewPce(o, logger, tedElemsChan); serverErr.Error != nil {
 		logger.Panic("Failed to start new server", zap.String("server", serverErr.Server), zap.Error(serverErr.Error))
 		log.Panicf("failed to start new server: %v", serverErr.Error)
