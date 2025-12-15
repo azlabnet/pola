@@ -233,8 +233,8 @@ func (s *Server) updateTedWithPccInfo(peerAddr netip.Addr, info *SRv6PccInfo) {
 		node = &table.LsNode{
 			Asn:      asn,
 			RouterID: routerID,
-			Links:    make(map[string]*table.LsLink),
-			Prefixes: make(map[string]*table.LsPrefix),
+			Links:    make([]*table.LsLink, 0),
+			Prefixes: make([]*table.LsPrefixV4, 0),
 		}
 		s.ted.Nodes[asn][routerID] = node
 	}
