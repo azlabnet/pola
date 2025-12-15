@@ -85,14 +85,12 @@ func InjectNodeInfo(client api.GobgpApiClient, routerID netip.Addr, asn uint32, 
 	}
 	localPrefAny, _ := anypb.New(localPrefAttr)
 
-	// 5. BGP-LS Attribute (Node attributes)
-	// Add node name attribute if available
+	// 5. BGP-LS Attribute (minimal, avoid SR Capability TLV parsing issues)
+	// Omit complex attributes to prevent TED conversion errors
+	// The node will be identified by IgpRouterId and BgpRouterId only
 	lsAttribute := &api.LsAttribute{
 		Node: &api.LsAttributeNode{
-			Name:          fmt.Sprintf("PCC-%s", routerID.String()),
-			LocalRouterId: routerID.String(),
-			// Add SRv6 capabilities if needed
-			// SrCapabilities: ...
+			// Keep it minimal - no SR Capabilities to avoid TED parsing errors
 		},
 	}
 	lsAttributeAny, _ := anypb.New(lsAttribute)

@@ -181,9 +181,14 @@ func (s *Server) updateTopologyWithPccSRv6Info(session *Session) {
 func (s *Server) injectPccInfoToBGPLS(peerAddr netip.Addr, info *SRv6PccInfo) {
 	// Check if BGP-LS injection is enabled
 	if s.gobgpClient == nil {
-		s.logger.Debug("BGP-LS injection disabled (no GoBGP client)")
+		s.logger.Warn("BGP-LS injection disabled (no GoBGP client)",
+			zap.String("peerAddr", peerAddr.String()))
 		return
 	}
+
+	s.logger.Info("Starting BGP-LS injection",
+		zap.String("peerAddr", peerAddr.String()),
+		zap.String("srv6SID", info.HostSID.String()))
 
 	// Use peer address directly as router ID (BGP-LS supports both IPv4 and IPv6)
 	routerID := peerAddr
