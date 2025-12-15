@@ -30,6 +30,7 @@ type Session struct {
 	pccCapabilities []pcep.CapabilityInterface
 	mcastState      *McastStateManager // Multicast state manager
 	mcastPath       *McastPathComputer // Multicast path computer
+	srv6Info        *SRv6PccInfo       // SRv6 capability from PCC
 }
 
 func NewSession(sessionID uint8, peerAddr netip.Addr, tcpConn *net.TCPConn, topology *TopologyGraph, logger *zap.Logger) *Session {
@@ -144,6 +145,15 @@ func (ss *Session) ReceiveOpen() error {
 	}
 
 	ss.pccCapabilities = pcep.PolaCapability(openMessage.OpenObject.Caps)
+
+	// Parse SRv6 Capability TLV if present
+	ss.srv6Info = parseSRv6CapabilityTLV(openMessage.OpenObject.Caps, ss.logger)
+	if ss.srv6Info != nil {
+		ss.logger.Info("Received SRv6 capability from PCC",
+			zap.String("hostSID", ss.srv6Info.HostSID.String()),
+			zap.String("role", ss.srv6Info.Role),
+			zap.Bool("isReplicator", ss.srv6Info.IsReplicator))
+	}
 
 	// pccType detection
 	// * FRRouting cannot be detected from the open message, so it is treated as an RFC compliant

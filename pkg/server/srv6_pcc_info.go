@@ -1,0 +1,169 @@
+// Copyright (c) 2025
+//
+// srv6_pcc_info.go - SRv6 PCC capability information
+
+package server
+
+import (
+	"encoding/binary"
+	"net/netip"
+
+	"github.com/nttcom/pola/pkg/packet/pcep"
+	"go.uber.org/zap"
+)
+
+const (
+	// SRv6 Capability TLV Type (experimental)
+	TLV_SRV6_CAPABILITY = 65535
+
+	// SRv6 Node Roles
+	SRV6_ROLE_UNKNOWN = 0
+	SRV6_ROLE_HEAD    = 1
+	SRV6_ROLE_MID     = 2
+	SRV6_ROLE_LEAF    = 3
+
+	// SRv6 Capability Flags
+	SRV6_CAP_END_REPLICATE = 0x01
+	SRV6_CAP_END_X         = 0x02
+	SRV6_CAP_END_DX6       = 0x04
+)
+
+// SRv6PccInfo represents SRv6 capability information from PCC
+type SRv6PccInfo struct {
+	HostSID       netip.Addr
+	Locator       netip.Prefix
+	Role          string
+	RoleValue     uint8
+	IsReplicator  bool
+	Capabilities  uint8
+}
+
+// parseSRv6CapabilityTLV parses SRv6 Capability TLV from PCEP OPEN capabilities
+func parseSRv6CapabilityTLV(caps []pcep.CapabilityInterface, logger *zap.Logger) *SRv6PccInfo {
+	for _, cap := range caps {
+		// Check if this is an unknown TLV that might be our SRv6 capability
+		if unknownCap, ok := cap.(*pcep.UnknownCapability); ok {
+			if unknownCap.Type == TLV_SRV6_CAPABILITY {
+				return decodeSRv6Capability(unknownCap.Value, logger)
+			}
+		}
+	}
+	return nil
+}
+
+// decodeSRv6Capability decodes SRv6 capability TLV value
+func decodeSRv6Capability(data []byte, logger *zap.Logger) *SRv6PccInfo {
+	// Expected format:
+	// - Host SID (16 bytes)
+	// - Locator (16 bytes)
+	// - Locator Length (1 byte)
+	// - Node Role (1 byte)
+	// - Capability Flags (1 byte)
+	// - Reserved (1 byte)
+	// Total: 36 bytes
+
+	if len(data) < 36 {
+		logger.Warn("SRv6 Capability TLV too short", zap.Int("length", len(data)))
+		return nil
+	}
+
+	info := &SRv6PccInfo{}
+
+	// Parse Host SID (16 bytes)
+	hostSIDBytes := [16]byte{}
+	copy(hostSIDBytes[:], data[0:16])
+	info.HostSID = netip.AddrFrom16(hostSIDBytes)
+
+	// Parse Locator (16 bytes)
+	locatorBytes := [16]byte{}
+	copy(locatorBytes[:], data[16:32])
+	locatorAddr := netip.AddrFrom16(locatorBytes)
+
+	// Parse Locator Length (1 byte)
+	locatorLen := data[32]
+	info.Locator = netip.PrefixFrom(locatorAddr, int(locatorLen))
+
+	// Parse Node Role (1 byte)
+	info.RoleValue = data[33]
+	switch info.RoleValue {
+	case SRV6_ROLE_HEAD:
+		info.Role = "HEAD"
+		info.IsReplicator = true
+	case SRV6_ROLE_MID:
+		info.Role = "MID"
+		info.IsReplicator = true
+	case SRV6_ROLE_LEAF:
+		info.Role = "LEAF"
+		info.IsReplicator = false
+	default:
+		info.Role = "UNKNOWN"
+		info.IsReplicator = false
+	}
+
+	// Parse Capability Flags (1 byte)
+	info.Capabilities = data[34]
+
+	logger.Debug("Decoded SRv6 Capability TLV",
+		zap.String("hostSID", info.HostSID.String()),
+		zap.String("locator", info.Locator.String()),
+		zap.String("role", info.Role),
+		zap.Uint8("capabilities", info.Capabilities))
+
+	return info
+}
+
+// HasEndReplicateCapability checks if PCC supports End.Replicate function
+func (info *SRv6PccInfo) HasEndReplicateCapability() bool {
+	return (info.Capabilities & SRV6_CAP_END_REPLICATE) != 0
+}
+
+// HasEndXCapability checks if PCC supports End.X function
+func (info *SRv6PccInfo) HasEndXCapability() bool {
+	return (info.Capabilities & SRV6_CAP_END_X) != 0
+}
+
+// updateTopologyWithPccSRv6Info updates topology graph with PCC's SRv6 information
+func (s *Server) updateTopologyWithPccSRv6Info(session *Session) {
+	if session.srv6Info == nil {
+		return
+	}
+
+	info := session.srv6Info
+
+	// Find or create node in topology
+	s.topology.mu.Lock()
+	defer s.topology.mu.Unlock()
+
+	// Use PCC peer address as node address
+	nodeKey := session.peerAddr.String()
+
+	node, exists := s.topology.Nodes[nodeKey]
+	if !exists {
+		// Create new node
+		node = &NetworkNode{
+			Addr:     session.peerAddr,
+			RouterID: session.peerAddr.String(),
+		}
+		s.topology.Nodes[nodeKey] = node
+	}
+
+	// Update SRv6 information
+	node.SRv6SID = info.HostSID
+	node.SRv6Locator = info.Locator
+	node.IsReplicator = info.IsReplicator
+	node.Capabilities = []string{}
+
+	if info.HasEndReplicateCapability() {
+		node.Capabilities = append(node.Capabilities, "End.Replicate")
+	}
+	if info.HasEndXCapability() {
+		node.Capabilities = append(node.Capabilities, "End.X")
+	}
+
+	s.logger.Info("Updated topology with PCC SRv6 information",
+		zap.String("peerAddr", session.peerAddr.String()),
+		zap.String("hostSID", info.HostSID.String()),
+		zap.String("role", info.Role),
+		zap.Bool("isReplicator", info.IsReplicator),
+		zap.Strings("capabilities", node.Capabilities))
+}

@@ -135,6 +135,12 @@ func (s *Server) Serve(address string, port string, usidMode bool) error {
 		s.sessionList = append(s.sessionList, ss)
 		go func() {
 			ss.Established()
+			
+			// Update topology with PCC's SRv6 information after OPEN exchange
+			if ss.srv6Info != nil {
+				s.updateTopologyWithPccSRv6Info(ss)
+			}
+			
 			s.closeSession(ss)
 			ss.logger.Info("close PCEP session")
 		}()
