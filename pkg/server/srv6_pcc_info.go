@@ -247,11 +247,24 @@ func (s *Server) updateTedWithPccInfo(peerAddr netip.Addr, info *SRv6PccInfo) {
 	// Update node hostname with SRv6 SID
 	node.Hostname = info.HostSID.String()
 
+	// Add a simple prefix entry for loopback address resolution
+	// This allows path computation to work by treating the peer address as loopback
+	if len(node.Prefixes) == 0 {
+		// Create a prefix from the peer address
+		prefix := &table.LsPrefixV4{
+			LocalNode: node,
+			Prefix:    netip.PrefixFrom(peerAddr, peerAddr.BitLen()),
+			SidIndex:  1, // Non-zero to indicate it's a loopback prefix
+		}
+		node.Prefixes = append(node.Prefixes, prefix)
+	}
+
 	s.logger.Info("Updated TED with PCC information",
 		zap.String("peerAddr", peerAddr.String()),
 		zap.String("routerID", routerID),
 		zap.Uint32("asn", asn),
 		zap.String("srv6SID", info.HostSID.String()),
 		zap.String("role", info.Role),
-		zap.Int("totalNodes", len(s.ted.Nodes[asn])))
+		zap.Int("totalNodes", len(s.ted.Nodes[asn])),
+		zap.Int("prefixes", len(node.Prefixes)))
 }
