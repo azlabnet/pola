@@ -56,13 +56,13 @@ func NewPce(o *PceOptions, logger *zap.Logger, tedElemsChan chan []table.TedElem
 				}
 				ted.Update(tedElems)
 				s.ted = ted
-				
+
 				// Update topology graph from TED
 				s.updateTopologyFromTED()
-				
+
 				// Trigger path recomputation for all active multicast groups
 				s.recomputeAllMcastPaths()
-				
+
 				logger.Debug("Update TED and Topology")
 			}
 		}()
@@ -190,6 +190,20 @@ func (s *Server) updateTopologyFromTED() {
 	// Create new topology graph
 	newTopology := NewTopologyGraph(s.logger)
 
+	// Read local SRv6 kernel module information
+	var localSRv6Info *SRv6LocalInfo
+	if IsSRv6ModuleLoaded() {
+		if info, err := ReadLocalSRv6Info(s.logger); err == nil {
+			localSRv6Info = info
+			s.logger.Info("Loaded local SRv6 kernel module info",
+				zap.String("hostSID", info.HostSID.String()),
+				zap.Bool("isReplicator", info.IsReplicator),
+				zap.String("role", info.Role))
+		} else {
+			s.logger.Warn("Failed to read local SRv6 info", zap.Error(err))
+		}
+	}
+
 	// Iterate through TED nodes
 	for _, instanceNodes := range s.ted.Nodes {
 		for _, node := range instanceNodes {
@@ -208,10 +222,51 @@ func (s *Server) updateTopologyFromTED() {
 				}
 			}
 
-			// Check if node supports SRv6 (via prefixes or SRv6 capabilities)
-			// For now, assume all nodes can replicate if they have SRGB
-			if node.SrgbBegin > 0 && node.SrgbEnd > 0 {
-				netNode.IsReplicator = true
+			// Check if this is the local node (by comparing with local SRv6 info)
+			isLocalNode := false
+			if localSRv6Info != nil && localSRv6Info.HostSID.IsValid() {
+				// Compare with host SID or derived locator
+				if localSRv6Info.Locator.IsValid() {
+					// Check if node address is within local SRv6 locator
+					if localSRv6Info.Locator.Contains(netNode.Addr) {
+						isLocalNode = true
+					}
+				}
+				// Direct comparison with host SID
+				if netNode.Addr == localSRv6Info.HostSID {
+					isLocalNode = true
+				}
+			}
+
+			// Set SRv6 capabilities
+			if isLocalNode && localSRv6Info != nil {
+				// Use local kernel module information
+				netNode.SRv6SID = localSRv6Info.HostSID
+				netNode.SRv6Locator = localSRv6Info.Locator
+				netNode.IsReplicator = localSRv6Info.IsReplicator
+				netNode.Capabilities = []string{
+					"End.Replicate", // RFC 9524
+					"End.X",         // Adjacency SID
+				}
+				s.logger.Info("Updated local node with kernel module info",
+					zap.String("addr", netNode.Addr.String()),
+					zap.String("sid", netNode.SRv6SID.String()),
+					zap.Bool("isReplicator", netNode.IsReplicator),
+					zap.String("role", localSRv6Info.Role))
+			} else {
+				// Use BGP-LS TED information (for remote nodes)
+				// Check for SRv6 capabilities via BGP-LS attributes
+				// For now, assume nodes with SR capabilities can replicate
+				if node.SrgbBegin > 0 && node.SrgbEnd > 0 {
+					// This is SR-MPLS, but we assume SRv6 capability as well
+					netNode.IsReplicator = true
+					netNode.Capabilities = []string{"SR-MPLS"}
+
+					// Try to derive SRv6 SID from loopback if available
+					if loAddr, err := node.LoopbackAddr(); err == nil {
+						netNode.SRv6SID = loAddr
+					}
+				}
 			}
 
 			newTopology.AddNode(netNode)
@@ -234,9 +289,23 @@ func (s *Server) updateTopologyFromTED() {
 					}
 				}
 
-				// Use Adj-SID as SRv6 SID (for SR-MPLS, but similar concept)
-				// In real SRv6 implementation, this should be the SRv6 Adjacency SID
-				if link.AdjSid > 0 {
+				// Determine SRv6 Adjacency SID
+				if isLocalNode && localSRv6Info != nil && localSRv6Info.Locator.IsValid() {
+					// For local node, derive End.X SID from locator
+					// Format: locator + interface-specific portion
+					// Simple approach: use last octet of remote IP
+					locatorAddr := localSRv6Info.Locator.Addr()
+					locatorBytes := locatorAddr.As16()
+
+					// Use remote IP's last 2 bytes as function identifier
+					if link.RemoteIP.Is6() {
+						remoteBytes := link.RemoteIP.As16()
+						locatorBytes[14] = remoteBytes[14]
+						locatorBytes[15] = remoteBytes[15]
+						netLink.SRv6SID = netip.AddrFrom16(locatorBytes)
+					}
+				} else if link.AdjSid > 0 {
+					// For remote nodes, use BGP-LS Adj-SID
 					// Convert MPLS label to a placeholder IPv6 address
 					// In production, this should be the actual SRv6 Adj SID from BGP-LS
 					sidStr := fmt.Sprintf("fc00::%x", link.AdjSid)
@@ -272,7 +341,7 @@ func (s *Server) recomputeAllMcastPaths() {
 
 		// Get all active groups for this session
 		groups := session.mcastState.GetAllGroups()
-		
+
 		for _, group := range groups {
 			if len(group.Clients) == 0 {
 				continue
@@ -281,10 +350,10 @@ func (s *Server) recomputeAllMcastPaths() {
 			// Get all client addresses
 			clientAddrs := make([]netip.Addr, 0, len(group.Clients))
 			qosRequirements := make(map[string]interface{})
-			
+
 			for _, c := range group.Clients {
 				clientAddrs = append(clientAddrs, c.ClientAddr)
-				
+
 				// Use highest QoS requirements
 				if c.BandwidthKbps > 0 {
 					if bw, ok := qosRequirements["bandwidth_kbps"].(uint16); !ok || c.BandwidthKbps > bw {
@@ -331,5 +400,3 @@ func (s *Server) recomputeAllMcastPaths() {
 		}
 	}
 }
-
-
