@@ -40,10 +40,12 @@ type SRv6PccInfo struct {
 // parseSRv6CapabilityTLV parses SRv6 Capability TLV from PCEP OPEN capabilities
 func parseSRv6CapabilityTLV(caps []pcep.CapabilityInterface, logger *zap.Logger) *SRv6PccInfo {
 	for _, cap := range caps {
-		// Check if this is an unknown TLV that might be our SRv6 capability
-		if unknownCap, ok := cap.(*pcep.UnknownCapability); ok {
-			if unknownCap.Type == TLV_SRV6_CAPABILITY {
-				return decodeSRv6Capability(unknownCap.Value, logger)
+		// Try to get the raw TLV data by checking type
+		if cap.Type() == TLV_SRV6_CAPABILITY {
+			// Get raw bytes from the capability
+			data := cap.Serialize()
+			if len(data) > 4 { // Skip TLV header (Type + Length)
+				return decodeSRv6Capability(data[4:], logger)
 			}
 		}
 	}

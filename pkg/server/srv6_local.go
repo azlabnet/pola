@@ -95,7 +95,7 @@ func ReadLocalSRv6Info(logger *zap.Logger) (*SRv6LocalInfo, error) {
 	destListPath := fmt.Sprintf("%s/list_destinations", srv6SysfsBase)
 	if file, err := os.Open(destListPath); err == nil {
 		defer file.Close()
-		scanner := bufio.Scanner(file)
+		scanner := bufio.NewScanner(file)
 
 		for scanner.Scan() {
 			line := strings.TrimSpace(scanner.Text())
@@ -113,7 +113,7 @@ func ReadLocalSRv6Info(logger *zap.Logger) (*SRv6LocalInfo, error) {
 					return r == ':' || r == ','
 				})
 
-				for i, part := range parts {
+				for _, part := range parts {
 					part = strings.TrimSpace(part)
 
 					// Try to parse as IPv6 address
