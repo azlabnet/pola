@@ -225,7 +225,7 @@ func validate(inputSRPolicy *pb.SRPolicy, asn uint32, validationKind ValidationK
 	if inputSRPolicy == nil {
 		return errors.New("validate error, input is nil")
 	}
-	if asn == 0 {
+	if validationKind != ValidationAddDisablePathCompute && asn == 0 {
 		return errors.New("validate error, ASN must not be zero")
 	}
 	if validateFunc, ok := validator[validationKind]; ok {
