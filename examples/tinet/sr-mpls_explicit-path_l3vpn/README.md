@@ -41,8 +41,12 @@ Connect to PCEP container, check PCEP session and SR policy
 docker exec -it pola /bin/bash
 
 # pola session
-peerAddr(0): 10.0.255.1
-# pola lsp list
+sessionAddr(0): 10.0.255.1
+  State: SESSION_STATE_UP
+  Capabilities: [Stateful Update Instantiation Color SR-TE]
+  IsSynced: true
+#  pola sr-policy list
+No SR Policies found.
 ```
 
 ### Apply SR Policy
@@ -55,18 +59,18 @@ Create policy1.yaml (Explicit SR Policy: Segment List 16002/16004/16003 to pe01)
 
 ```yaml
 srPolicy:
+  pcepSessionAddr: "10.0.255.1"
+  srcAddr: "10.255.0.1"
+  dstAddr: "10.255.0.3"
   name: policy1
-  pcepSessionAddr: 10.0.255.1
-  srcAddr: 10.255.0.1
-  dstAddr: 10.255.0.3
   color: 1
   segmentList:
     - sid: 16002
-      nai: 10.255.0.2
+      nai: "10.255.0.2"
     - sid: 16004
-      nai: 10.255.0.4
+      nai: "10.255.0.4"
     - sid: 16003
-      nai: 10.255.0.3
+      nai: "10.255.0.3"
 ```
 
 Apply and check SR Policy

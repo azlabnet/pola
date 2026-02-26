@@ -5,13 +5,13 @@ preinit:
     - cmd: modprobe mpls_iptunnel
     # Install Pola Docker Images
     - cmd: NAME_IMAGE=pola:latest-dev
-    - cmd: if [ "$(docker image ls -q $NAME_IMAGE)" = "" ]; then docker build -t $NAME_IMAGE -f ../package/pola.Dockerfile ../package;fi
+    - cmd: if [ -z "$(docker image ls -q $NAME_IMAGE)" ]; then docker build -t $NAME_IMAGE -f ../package/pola.Dockerfile ../package;fi
     # Install FRR Docker Images
     - cmd: NAME_IMAGE=frr:latest
-    - cmd: if [ "$(docker image ls -q $NAME_IMAGE)" = "" ]; then docker build -t $NAME_IMAGE -f ../package/frr.Dockerfile ../package;fi
+    - cmd: if [ -z "$(docker image ls -q $NAME_IMAGE)" ]; then docker build -t $NAME_IMAGE -f ../package/frr.Dockerfile ../package;fi
     # Install host_ubuntu Docker Images
     - cmd: NAME_IMAGE=host_ubuntu:latest
-    - cmd: if [ "$(docker image ls -q $NAME_IMAGE)" = "" ]; then docker build -t $NAME_IMAGE -f ../package/host_ubuntu.Dockerfile ../package;fi
+    - cmd: if [ -z "$(docker image ls -q $NAME_IMAGE)" ]; then docker build -t $NAME_IMAGE -f ../package/host_ubuntu.Dockerfile ../package;fi
 
 
 postinit:
@@ -20,56 +20,58 @@ postinit:
 
 nodes:
   - name: pola
+    docker_run_extra_args: --entrypoint bash
+    cmd: ["sleep", "infinity"]
     image: pola:latest-dev
     interfaces:
-    - { name: net0, type: bridge, args: Switch }
+      - { name: net0, type: bridge, args: Switch }
   - name: pe01
     image: frr:latest
     interfaces:
-    - { name: net0, type: direct, args: p01#net0 }
-    - { name: net1, type: direct, args: p02#net0 }
-    - { name: net2, type: direct, args: host01#net0 }
-    - { name: net3, type: bridge, args: Switch }
+      - { name: net0, type: direct, args: p01#net0 }
+      - { name: net1, type: direct, args: p02#net0 }
+      - { name: net2, type: direct, args: host01#net0 }
+      - { name: net3, type: bridge, args: Switch }
   - name: pe02
     image: frr:latest
     interfaces:
-    - { name: net0, type: direct, args: p01#net1 }
-    - { name: net1, type: direct, args: p02#net1 }
-    - { name: net2, type: direct, args: host02#net0 }
-    - { name: net3, type: bridge, args: Switch }
+      - { name: net0, type: direct, args: p01#net1 }
+      - { name: net1, type: direct, args: p02#net1 }
+      - { name: net2, type: direct, args: host02#net0 }
+      - { name: net3, type: bridge, args: Switch }
   - name: p01
     image: frr:latest
     interfaces:
-    - { name: net0, type: direct, args: pe01#net0 }
-    - { name: net1, type: direct, args: pe02#net0 }
-    - { name: net2, type: direct, args: p02#net2 }
+      - { name: net0, type: direct, args: pe01#net0 }
+      - { name: net1, type: direct, args: pe02#net0 }
+      - { name: net2, type: direct, args: p02#net2 }
   - name: p02
     image: frr:latest
     interfaces:
-    - { name: net0, type: direct, args: pe01#net1 }
-    - { name: net1, type: direct, args: pe02#net1 }
-    - { name: net2, type: direct, args: p01#net2 }
+      - { name: net0, type: direct, args: pe01#net1 }
+      - { name: net1, type: direct, args: pe02#net1 }
+      - { name: net2, type: direct, args: p01#net2 }
   - name: host01
     image: host_ubuntu:latest
     interfaces:
-    - { name: net0, type: direct, args: pe01#net2 }
+      - { name: net0, type: direct, args: pe01#net2 }
   - name: host02
     image: host_ubuntu:latest
     interfaces:
-    - { name: net0, type: direct, args: pe02#net2 }
+      - { name: net0, type: direct, args: pe02#net2 }
 
 switches:
   - name: Switch
     interfaces:
-    - { name: net0, type: container, args: pola }
-    - { name: net3, type: container, args: pe01 }
-    - { name: net3, type: container, args: pe02 }
+      - { name: net0, type: container, args: pola }
+      - { name: net3, type: container, args: pe01 }
+      - { name: net3, type: container, args: pe02 }
 
 node_configs:
   - name: pola
     cmds:
       - cmd: 'ip a add 10.0.255.254/24 dev net0'
-      - cmd: '/go/bin/polad -f /config.yaml > /dev/null 2>&1 &'
+      - cmd: 'polad -f /config.yaml > /dev/null 2>&1 &'
   - name: pe01
     cmds:
       - cmd: sysctl -w net.ipv4.ip_forward=1
