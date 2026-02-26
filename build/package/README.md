@@ -12,7 +12,7 @@ docker pull ghcr.io/nttcom/pola:latest
 
 ### Option 2: Build the Docker Image Locally
 
-To build the Docker image locally, run the following command from the repository root (not from `build/package`):
+To build the Docker image locally, run the following command from the repository root (`pola/`, which contains `build/`):
 
 ```bash
 docker build -t <image-name> -f build/package/Dockerfile .
